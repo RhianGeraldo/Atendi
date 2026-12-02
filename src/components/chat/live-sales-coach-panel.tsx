@@ -24,11 +24,13 @@ import {
   Circle,
   MessageSquareText,
   Flame,
+  User,
 } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { Input } from "@/components/ui/input";
 import {
   liveSalesCoachAction,
   applyCoachSystemActionAction,
@@ -39,6 +41,7 @@ import { ConvRow } from "./conversation-types";
 interface LiveSalesCoachPanelProps {
   conv: ConvRow;
   onInsertMessage?: (text: string) => void;
+  onOpenContactInfo?: () => void;
 }
 
 function ScoreRing({
@@ -106,7 +109,11 @@ function ScoreRing({
   );
 }
 
-export function LiveSalesCoachPanel({ conv, onInsertMessage }: LiveSalesCoachPanelProps) {
+export function LiveSalesCoachPanel({
+  conv,
+  onInsertMessage,
+  onOpenContactInfo,
+}: LiveSalesCoachPanelProps) {
   const qc = useQueryClient();
   const { profile } = useAuth();
   const sellerFirstName = profile?.name?.trim().split(/\s+/)[0] || "Você";
@@ -115,6 +122,8 @@ export function LiveSalesCoachPanel({ conv, onInsertMessage }: LiveSalesCoachPan
   const [speechInserted, setSpeechInserted] = useState(false);
   const [appliedActions, setAppliedActions] = useState<Record<string, boolean>>({});
   const [pendingActionKey, setPendingActionKey] = useState<string | null>(null);
+  const [editingNameKey, setEditingNameKey] = useState<string | null>(null);
+  const [quickNameInput, setQuickNameInput] = useState("");
   const [inspectedStepIdx, setInspectedStepIdx] = useState<number | null>(null);
   const [alertIdx, setAlertIdx] = useState(0);
   const lastSeenConvIdRef = useRef<string>(conv.id);
@@ -168,6 +177,8 @@ export function LiveSalesCoachPanel({ conv, onInsertMessage }: LiveSalesCoachPan
     resetRefresh();
     setAppliedActions({});
     setPendingActionKey(null);
+    setEditingNameKey(null);
+    setQuickNameInput("");
     setInspectedStepIdx(null);
     setAlertIdx(0);
     setSpeechInserted(false);
@@ -546,13 +557,16 @@ export function LiveSalesCoachPanel({ conv, onInsertMessage }: LiveSalesCoachPan
             </div>
 
             <div className="space-y-1.5 min-w-0">
-              {systemActions.slice(0, 3).map((act, idx) => {
+              {systemActions.slice(0, 4).map((act, idx) => {
                 const actionKey = `${act.type}_${idx}`;
                 const isApplied = appliedActions[actionKey] || act.applied;
                 const isRunningThis = pendingActionKey === actionKey;
+                const needsInput = !!act.needs_input && !isApplied;
 
                 const icon =
-                  act.type === "set_source" ? (
+                  act.type === "set_name" ? (
+                    <User className="h-3.5 w-3.5 text-indigo-500" />
+                  ) : act.type === "set_source" ? (
                     <Tag className="h-3.5 w-3.5 text-sky-500" />
                   ) : act.type === "set_unit" ? (
                     <Building2 className="h-3.5 w-3.5 text-amber-500" />
@@ -562,38 +576,93 @@ export function LiveSalesCoachPanel({ conv, onInsertMessage }: LiveSalesCoachPan
                     <Calendar className="h-3.5 w-3.5 text-purple-500" />
                   );
 
+                if (editingNameKey === actionKey && !isApplied) {
+                  return (
+                    <form
+                      key={actionKey}
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const trimmed = quickNameInput.trim();
+                        if (!trimmed) return;
+                        applyActionMutation.mutate(
+                          {
+                            actionType: "set_name",
+                            payload: { name: trimmed },
+                            actionKey,
+                          },
+                          {
+                            onSuccess: () => {
+                              setEditingNameKey(null);
+                              setQuickNameInput("");
+                            },
+                          },
+                        );
+                      }}
+                      className="w-full min-w-0 flex items-center gap-1.5 px-2 py-1.5 rounded-lg border border-primary/50 bg-card shadow-2xs"
+                    >
+                      <Input
+                        autoFocus
+                        value={quickNameInput}
+                        onChange={(e) => setQuickNameInput(e.target.value)}
+                        placeholder="Digite o nome do cliente..."
+                        className="h-7 text-xs flex-1 min-w-0"
+                        disabled={isRunningThis}
+                      />
+                      <Button
+                        type="submit"
+                        size="sm"
+                        disabled={isRunningThis || quickNameInput.trim().length < 2}
+                        className="h-7 px-2.5 text-[10px] font-bold bg-emerald-500 hover:bg-emerald-600 text-white shrink-0 cursor-pointer"
+                      >
+                        {isRunningThis ? <Loader2 className="h-3 w-3 animate-spin" /> : "Salvar"}
+                      </Button>
+                    </form>
+                  );
+                }
+
                 return (
                   <button
                     key={actionKey}
                     type="button"
                     disabled={isApplied || applyActionMutation.isPending}
-                    onClick={() =>
+                    onClick={() => {
+                      if (needsInput) {
+                        if (act.type === "set_name") {
+                          setEditingNameKey(actionKey);
+                          setQuickNameInput("");
+                        } else if (onOpenContactInfo) {
+                          onOpenContactInfo();
+                        }
+                        return;
+                      }
                       applyActionMutation.mutate({
                         actionType: act.type,
                         payload: act.payload,
                         actionKey,
-                      })
-                    }
+                      });
+                    }}
                     title={act.description || act.label}
                     className={cn(
-                      "w-full min-w-0 flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border text-left transition-all overflow-hidden shadow-2xs",
+                      "w-full min-w-0 flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-left transition-all overflow-hidden shadow-2xs",
                       isApplied
                         ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-400 cursor-default"
                         : "bg-card hover:bg-primary/5 hover:border-primary/60 border-border text-foreground cursor-pointer active:scale-[0.99]",
                     )}
                   >
-                    <div className="flex items-center gap-2 min-w-0 flex-1">
-                      {isRunningThis ? (
-                        <Loader2 className="h-4 w-4 animate-spin text-primary shrink-0" />
-                      ) : isApplied ? (
-                        <CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" />
-                      ) : (
-                        <Circle className="h-4 w-4 text-amber-500/70 shrink-0" />
-                      )}
-                      <span className="shrink-0">{icon}</span>
+                    <div className="flex items-start gap-2 min-w-0 flex-1">
+                      <span className="mt-0.5 shrink-0">
+                        {isRunningThis ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
+                        ) : isApplied ? (
+                          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                        ) : (
+                          <Circle className="h-3.5 w-3.5 text-amber-500/70" />
+                        )}
+                      </span>
+                      <span className="mt-0.5 shrink-0">{icon}</span>
                       <span
                         className={cn(
-                          "text-xs font-medium truncate min-w-0",
+                          "text-[11px] font-medium leading-snug break-words min-w-0",
                           isApplied && "line-through opacity-75",
                         )}
                       >
@@ -606,10 +675,12 @@ export function LiveSalesCoachPanel({ conv, onInsertMessage }: LiveSalesCoachPan
                         "text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0",
                         isApplied
                           ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
-                          : "bg-amber-500 text-amber-950",
+                          : needsInput
+                            ? "bg-muted text-foreground border border-border"
+                            : "bg-amber-500 text-amber-950",
                       )}
                     >
-                      {isApplied ? "Feito" : "Fazer"}
+                      {isApplied ? "Feito" : needsInput ? "Preencher" : "Fazer"}
                     </span>
                   </button>
                 );

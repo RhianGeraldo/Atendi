@@ -411,7 +411,11 @@ export function ContactSidebar({ conv, onClose, onInsertMessage }: ContactSideba
 
       {sidebarView === "live_sales" && !isGroup ? (
         <div className="flex-1 min-h-0 min-w-0 w-full flex flex-col overflow-hidden">
-          <LiveSalesCoachPanel conv={conv} onInsertMessage={onInsertMessage} />
+          <LiveSalesCoachPanel
+            conv={conv}
+            onInsertMessage={onInsertMessage}
+            onOpenContactInfo={() => setSidebarView("contact")}
+          />
         </div>
       ) : (
         <div className="flex-1 overflow-y-auto min-w-0 flex flex-col">

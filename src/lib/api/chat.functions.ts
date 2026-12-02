@@ -3401,11 +3401,12 @@ export interface LiveSalesCoachData {
     message: string;
   }>;
   system_actions: Array<{
-    type: "set_source" | "set_unit" | "create_opportunity" | "create_task";
+    type: "set_name" | "set_source" | "set_unit" | "create_opportunity" | "create_task";
     label: string;
     description?: string;
     payload: Record<string, any>;
     applied?: boolean;
+    needs_input?: boolean;
   }>;
   facts_memory: {
     procedures_interested: string[];
@@ -3469,6 +3470,99 @@ function resolveSalesCoachFunnelSteps(aiSettings: any): SalesCoachFunnelStepConf
     if (valid.length >= 2) return valid;
   }
   return DEFAULT_SALES_COACH_FUNNEL_STEPS;
+}
+
+function hasRealContactName(name?: string | null): boolean {
+  if (!name) return false;
+  const trimmed = name.trim();
+  if (!trimmed) return false;
+  const lower = trimmed.toLowerCase();
+  if (
+    ["cliente", "lead", "desconhecido", "sem nome", "contato", "novo contato"].includes(lower)
+  ) {
+    return false;
+  }
+  const lettersOnly = trimmed.replace(/[^a-zA-ZÀ-ÿ]/g, "");
+  return lettersOnly.length >= 2;
+}
+
+function isGenericAgentName(name?: string | null): boolean {
+  if (!name) return true;
+  const lower = name.trim().toLowerCase();
+  return [
+    "admin",
+    "administrador",
+    "suporte",
+    "atendimento",
+    "vendedora",
+    "vendedor",
+    "equipe",
+    "sistema",
+    "teste",
+  ].includes(lower);
+}
+
+function syncChecklistWithDbState(params: {
+  actions: LiveSalesCoachData["system_actions"];
+  contactHasRealName: boolean;
+  hasSource: boolean;
+  hasUnit: boolean;
+  hasMultipleUnits: boolean;
+  hasOpenOpp: boolean;
+}): LiveSalesCoachData["system_actions"] {
+  const {
+    actions,
+    contactHasRealName,
+    hasSource,
+    hasUnit,
+    hasMultipleUnits,
+    hasOpenOpp,
+  } = params;
+
+  const synced = (actions || []).map((act) => {
+    if (act.applied) return act;
+    if (act.type === "set_name" && contactHasRealName) return { ...act, applied: true };
+    if (act.type === "set_source" && hasSource) return { ...act, applied: true };
+    if (act.type === "set_unit" && hasUnit) return { ...act, applied: true };
+    if (act.type === "create_opportunity" && hasOpenOpp) return { ...act, applied: true };
+    return act;
+  });
+
+  // Garante que pendências reais do cadastro sempre apareçam no checklist
+  if (!contactHasRealName && !synced.some((a) => a.type === "set_name")) {
+    synced.unshift({
+      type: "set_name",
+      label: "Perguntar e salvar nome",
+      description: "Contato sem nome real cadastrado (apenas número ou emoji).",
+      payload: {},
+      needs_input: true,
+      applied: false,
+    });
+  }
+
+  if (!hasSource && !synced.some((a) => a.type === "set_source")) {
+    synced.push({
+      type: "set_source",
+      label: "Preencher origem do lead",
+      description: "Origem do lead ainda não informada no cadastro.",
+      payload: {},
+      needs_input: true,
+      applied: false,
+    });
+  }
+
+  if (hasMultipleUnits && !hasUnit && !synced.some((a) => a.type === "set_unit")) {
+    synced.push({
+      type: "set_unit",
+      label: "Vincular unidade",
+      description: "Contato ainda sem unidade definida.",
+      payload: {},
+      needs_input: true,
+      applied: false,
+    });
+  }
+
+  return synced;
 }
 
 export const liveSalesCoachAction = createServerFn({ method: "POST" })
@@ -3537,9 +3631,23 @@ export const liveSalesCoachAction = createServerFn({ method: "POST" })
     const messages = messagesRes.data;
     const sellerFirstName =
       sellerProfileRes.data?.name?.trim().split(/\s+/)[0] || "Vendedora";
+    const contactHasRealName = hasRealContactName(contact?.name);
+    const safeContactGreetingName = contactHasRealName ? contactName : "";
+    const sellerSelfIntro = isGenericAgentName(sellerFirstName)
+      ? `da equipe ${company?.name || ""}`.trim()
+      : `${sellerFirstName}${company?.name ? ` da ${company.name}` : ""}`;
 
     if (!messages || messages.length === 0) {
       // Conversa recém-criada sem mensagens: orienta como iniciar a venda usando as etapas configuradas
+      const initialActions = syncChecklistWithDbState({
+        actions: [],
+        contactHasRealName,
+        hasSource: !!contact?.source,
+        hasUnit: !!(contact?.unit_id || conv.unit_id),
+        hasMultipleUnits: false,
+        hasOpenOpp: false,
+      });
+
       const initialGuidance: LiveSalesCoachData = {
         score: 10,
         score_breakdown: { empatia: 10, investigacao: 10, playbook: 10, conducao: 10 },
@@ -3550,12 +3658,16 @@ export const liveSalesCoachAction = createServerFn({ method: "POST" })
           description: step.description,
         })),
         tactical_suggestion: {
-          objective: `${sellerFirstName}, dê as boas-vindas e descubra o que ${contactName} procura hoje.`,
-          strategy: "Abordagem calorosa + pergunta aberta",
-          suggested_speech: `Olá, ${contactName}! Tudo bem? Como posso te ajudar hoje?`,
+          objective: contactHasRealName
+            ? `${sellerFirstName}, apresente-se e dê as boas-vindas para ${safeContactGreetingName}.`
+            : `${sellerFirstName}, apresente-se, acolha o contato e pergunte o nome do cliente.`,
+          strategy: "Apresentação + acolhimento + descoberta inicial",
+          suggested_speech: contactHasRealName
+            ? `Olá, ${safeContactGreetingName}! Tudo bem? Aqui é ${sellerSelfIntro}. Como posso te ajudar hoje?`
+            : `Olá! Tudo bem? Aqui é ${sellerSelfIntro}. Qual é o seu nome e como posso te ajudar hoje?`,
         },
         live_corrections: [],
-        system_actions: [],
+        system_actions: initialActions,
         facts_memory: {
           procedures_interested: [],
           client_pain_points: [],
@@ -3586,40 +3698,41 @@ export const liveSalesCoachAction = createServerFn({ method: "POST" })
       .maybeSingle();
 
     // CACHE INTELIGENTE: Se não for forçado e a última mensagem for idêntica, retorna cache instantâneo
-    // sincronizando o status de conclusão dos checklists com o estado real do banco!
+    // sincronizando o status de conclusão e pendências reais dos checklists com o banco!
     if (
       !data.forceRefresh &&
       latestAnalysis?.structured_data &&
       latestAnalysis.last_message_id === latestMessageId
     ) {
       const cachedData = latestAnalysis.structured_data as LiveSalesCoachData;
-      let syncedActions = cachedData.system_actions || [];
 
-      if (syncedActions.length > 0) {
-        const hasPendingOppAction = syncedActions.some(
-          (a) => a.type === "create_opportunity" && !a.applied,
-        );
-        let hasOpenOpp = false;
-        if (hasPendingOppAction && contact?.id) {
-          const { data: oppCheck } = await supabaseAdmin
-            .from("opportunities")
-            .select("id")
-            .eq("contact_id", contact.id)
-            .eq("status", "open")
-            .limit(1);
-          hasOpenOpp = !!(oppCheck && oppCheck.length > 0);
-        }
+      const [oppCheckRes, unitCountRes] = await Promise.all([
+        contact?.id
+          ? supabaseAdmin
+              .from("opportunities")
+              .select("id")
+              .eq("contact_id", contact.id)
+              .eq("status", "open")
+              .limit(1)
+          : Promise.resolve({ data: [] }),
+        supabaseAdmin
+          .from("units")
+          .select("id", { count: "exact", head: true })
+          .eq("company_id", companyId)
+          .eq("active", true),
+      ]);
 
-        syncedActions = syncedActions.map((act) => {
-          if (act.applied) return act;
-          if (act.type === "set_source" && contact?.source) return { ...act, applied: true };
-          if (act.type === "set_unit" && (contact?.unit_id || conv.unit_id)) {
-            return { ...act, applied: true };
-          }
-          if (act.type === "create_opportunity" && hasOpenOpp) return { ...act, applied: true };
-          return act;
-        });
-      }
+      const hasOpenOpp = !!((oppCheckRes as any).data && (oppCheckRes as any).data.length > 0);
+      const hasMultipleUnits = ((unitCountRes as any).count || 0) > 1;
+
+      const syncedActions = syncChecklistWithDbState({
+        actions: cachedData.system_actions || [],
+        contactHasRealName,
+        hasSource: !!contact?.source,
+        hasUnit: !!(contact?.unit_id || conv.unit_id),
+        hasMultipleUnits,
+        hasOpenOpp,
+      });
 
       return {
         success: true,
@@ -3772,11 +3885,17 @@ export const liveSalesCoachAction = createServerFn({ method: "POST" })
 - Mensagens do cliente até agora: ${contactMsgCount}
 - Mensagens enviadas por ${sellerFirstName} até agora: 0 (ZERO — ${sellerFirstName} ainda NÃO respondeu!)
 - REGRA CRÍTICA DE ETAPAS: Como ${sellerFirstName} ainda não respondeu, a Etapa 1 OBRIGATORIAMENTE deve ter status "in_progress" e TODAS as demais etapas devem ter status "pending". NUNCA marque a Etapa 1 como "completed" só porque o cliente mandou a primeira mensagem!
-- REGRA CRÍTICA DE NOTA: Como o atendimento ainda nem começou, NÃO penalize ${sellerFirstName} com nota 5.0 ou baixa e NÃO gere alertas de erro ("danger" ou "warning"). Retorne score 10.0 e foque 100% em ditar a melhor 1ª mensagem de abordagem.`
+- REGRA CRÍTICA DE NOTA: Como o atendimento ainda nem começou, NÃO penalize ${sellerFirstName} com nota 5.0 ou baixa e NÃO gere alertas de erro ("danger" ou "warning"). Retorne score 10.0.
+- REGRA CRÍTICA DA 1ª MENSAGEM DE ABORDAGEM:
+  1. Apresente-se primeiro (use "${sellerSelfIntro}", nunca diga "Aqui é o Admin").
+  2. Acolha brevemente o que o cliente acabou de escrever.
+  ${!contactHasRealName ? `3. NOME DESCONHECIDO: O perfil do WhatsApp só tem "${contact.name || "número/emoji"}". NUNCA use "${contact.name || ""}" nem emoji/telefone como nome! Pergunte o NOME do cliente nesta 1ª resposta antes de fazer perguntas íntimas ou técnicas profundas!` : `3. Chame o cliente pelo nome (${safeContactGreetingName}) e faça uma pergunta aberta leve de conexão.`}
+  ${!contact.source ? "4. Se couber naturalmente sem parecer robótico, pode também perguntar como nos conheceu (ou deixe para a próxima mensagem após ela responder o nome)." : ""}`
         : `=== REGRAS OBRIGATÓRIAS DE AVALIAÇÃO JUSTA E ETAPAS ===
 - Mensagens do cliente: ${contactMsgCount} | Mensagens de ${sellerFirstName}: ${agentMsgCount}
 - AVALIAÇÃO JUSTA: Avalie APENAS o que já aconteceu até este momento da conversa. NUNCA diminua a nota de ${sellerFirstName} porque etapas futuras (como proposta ou fechamento) ainda não aconteceram! Se ela conduziu bem o início da conversa, a nota deve ser alta (8.0 a 10.0).
-- PROGRESSÃO REAL DE ETAPAS: Uma etapa só pode receber status "completed" se houver evidência clara nas mensagens de ${sellerFirstName} de que ela cumpriu o objetivo daquela etapa. Jamais pule etapas sem conversa real.`;
+- PROGRESSÃO REAL DE ETAPAS: Uma etapa só pode receber status "completed" se houver evidência clara nas mensagens de ${sellerFirstName} de que ela cumpriu o objetivo daquela etapa. Jamais pule etapas sem conversa real.
+${!contactHasRealName ? `- ATENÇÃO: O nome real do cliente ainda é DESCONHECIDO (salvo apenas como "${contact.name || "vazio"}"). NUNCA chame o cliente por emoji ou número de telefone! Se o cliente já disse o nome no histórico acima, gere a ação "set_name" para salvar; se ainda não disse, peça para ${sellerFirstName} perguntar o nome.` : ""}`;
 
     const systemPrompt = `Você é o Diretor Comercial e Sales Coach AO VIVO da empresa "${company?.name || "Empresa"}".
 Você está falando diretamente no ouvido de ${sellerFirstName} (quem está atendendo o cliente agora no WhatsApp/Instagram), ditando exatamente o próximo passo para conduzir a conversa até o fechamento da venda.
@@ -3797,8 +3916,8 @@ ${stageAndScoringGuardrail}
 - SINAIS DE COMPRA: Detecte sinais claros de fechamento (perguntou sobre Pix, parcelamento, prazo, disponibilidade, comparou planos ou demonstrou urgência). Se detectar, marque "buying_signal.detected = true" e use Fechamento Alternativo ("A ou B", ex: "Prefere garantir pelo Pix ou parcelado no cartão?").
 
 === DADOS DO ATENDIMENTO ===
-- Quem está atendendo: ${sellerFirstName}
-- Nome do Cliente: ${contactName}
+- Quem está atendendo: ${sellerFirstName} (ao escrever a fala para o cliente, apresente-se como "${sellerSelfIntro}")
+- Nome do Cliente no Sistema: ${contactHasRealName ? safeContactGreetingName : `DESCONHECIDO (salvo apenas como "${contact.name || "vazio"}" — NUNCA use isso como nome na fala!)`}
 - Telefone: ${contact.phone || "Não informado"}
 - Origem Atual no Sistema: ${contact.source || "NÃO PREENCHIDA (Vazia)"} ${contact.source_details ? `(${contact.source_details})` : ""}
 - Unidade Atual: ${contact.units?.name || "NÃO VINCULADA (Vazia)"}
@@ -3850,6 +3969,8 @@ O JSON deve ter EXATAMENTE a seguinte estrutura:
   ],
   "system_actions": [
     // Checklist de ações com 1 clique (use verbos no imperativo curtos):
+    // Se o contato está SEM NOME REAL e o cliente JÁ disse o nome nas mensagens:
+    // { "type": "set_name", "label": "Salvar nome: Maria Silva", "payload": { "name": "Maria Silva" } }
     // Se o contato ainda não tiver origem e foi identificada origem por anúncio ou mensagem:
     // { "type": "set_source", "label": "Definir origem: Meta Ads Promoção", "payload": { "source": "Meta Ads", "source_details": "Promoção" } }
     // Se o contato ainda não tiver unidade e citou bairro ou preferência:
@@ -4042,6 +4163,16 @@ O JSON deve ter EXATAMENTE a seguinte estrutura:
       } else {
         structuredData.awaiting_first_reply = false;
       }
+
+      // Garante que pendências reais de cadastro (nome, origem, unidade) sempre apareçam no checklist
+      structuredData.system_actions = syncChecklistWithDbState({
+        actions: structuredData.system_actions || [],
+        contactHasRealName,
+        hasSource: !!contact?.source,
+        hasUnit: !!(contact?.unit_id || conv.unit_id),
+        hasMultipleUnits: companyUnits.length > 1,
+        hasOpenOpp: !!openOpp,
+      });
     } catch (err: any) {
       console.error("[liveSalesCoachAction] Failed to parse JSON:", rawOutput);
       throw new Error("A IA gerou uma resposta em formato inválido. Tente novamente.");
@@ -4072,7 +4203,13 @@ export const applyCoachSystemActionAction = createServerFn({ method: "POST" })
   .validator(
     z.object({
       conversationId: z.string().uuid(),
-      actionType: z.enum(["set_source", "set_unit", "create_opportunity", "create_task"]),
+      actionType: z.enum([
+        "set_name",
+        "set_source",
+        "set_unit",
+        "create_opportunity",
+        "create_task",
+      ]),
       payload: z.record(z.any()),
     }),
   )
@@ -4124,6 +4261,21 @@ export const applyCoachSystemActionAction = createServerFn({ method: "POST" })
         console.warn("[applyCoachSystemActionAction] Falha ao persistir status do checklist:", e);
       }
     };
+
+    if (data.actionType === "set_name") {
+      const name = typeof data.payload.name === "string" ? data.payload.name.trim() : "";
+      if (!hasRealContactName(name)) {
+        throw new Error("Informe um nome válido para o cliente.");
+      }
+      const { error } = await supabaseAdmin
+        .from("contacts")
+        .update({ name })
+        .eq("id", contactId);
+
+      if (error) throw new Error(`Erro ao salvar nome: ${error.message}`);
+      await markCoachActionApplied("set_name");
+      return { success: true, message: `Nome "${name}" salvo com sucesso!` };
+    }
 
     if (data.actionType === "set_source") {
       const source =
