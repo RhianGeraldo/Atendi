@@ -54,6 +54,7 @@ import { ZernioClient } from "../canais/zernio/client";
 import { persistirAvatarContatoNoStorage } from "../avatar-storage";
 import { generateAndSendAiResponse } from "@/lib/server/ai-generator";
 import { dispatchBackgroundTask } from "@/lib/server/ai-queue";
+import { triggerAudioTranscription } from "@/lib/server/evogo-webhook";
 
 const chatJidCache = new Map<string, { jid: string; expiresAt: number }>();
 
@@ -848,6 +849,41 @@ export const sendMessageAction = createServerFn({ method: "POST" })
             .eq("id", contatoConv.id);
         }
       }
+    }
+
+    // Transcrição automática de áudios enviados pela equipe (em segundo plano para não atrasar o envio)
+    if (
+      data.mediaType === "audio" &&
+      data.mediaBase64 &&
+      msgRes.data?.id &&
+      contatoConv?.company_id
+    ) {
+      let cleanAudioBase64 = data.mediaBase64;
+      let audioFormat = "ogg";
+
+      if (cleanAudioBase64.startsWith("data:")) {
+        const mimeMatch = cleanAudioBase64.match(/^data:([^;,]+)/i);
+        const mime = (mimeMatch?.[1] || "").toLowerCase();
+        if (mime.includes("webm")) audioFormat = "webm";
+        else if (mime.includes("mpeg") || mime.includes("mp3")) audioFormat = "mp3";
+        else if (mime.includes("wav")) audioFormat = "wav";
+        else if (mime.includes("mp4") || mime.includes("m4a")) audioFormat = "m4a";
+        else if (mime.includes("ogg") || mime.includes("opus")) audioFormat = "ogg";
+
+        const commaIdx = cleanAudioBase64.indexOf(",");
+        if (commaIdx !== -1) {
+          cleanAudioBase64 = cleanAudioBase64.slice(commaIdx + 1);
+        }
+      }
+
+      dispatchBackgroundTask(
+        triggerAudioTranscription(
+          msgRes.data.id,
+          cleanAudioBase64,
+          contatoConv.company_id,
+          audioFormat,
+        ),
+      );
     }
 
     return { success: true, message: msgRes.data };

@@ -11,7 +11,6 @@ import {
   ChevronDown,
   Users,
   Bot,
-  BookOpen,
   Mic,
   X,
   Image as ImageIcon,
@@ -105,7 +104,6 @@ import {
 } from "@/components/ui/dropdown-menu";
 
 import { TransferDialog } from "@/components/chat/transfer-dialog";
-import { PlaybookSheet } from "@/components/training/playbook-sheet";
 import { WhatsappTemplateSender } from "@/components/whatsapp/whatsapp-template-sender";
 import { MessageBubble } from "@/components/chat/message-bubble";
 import { ContactAvatar } from "@/components/chat/contact-avatar";
@@ -181,7 +179,6 @@ export function ChatPanel({
   const [isEmojiPopoverOpen, setIsEmojiPopoverOpen] = useState(false);
   const [replyingTo, setReplyingTo] = useState<MessageRow | null>(null);
   const [isCoaching, setIsCoaching] = useState(false);
-  const [isPlaybookSheetOpen, setIsPlaybookSheetOpen] = useState(false);
   const [isScheduleDialogOpen, setIsScheduleDialogOpen] = useState(false);
   const [editingMessage, setEditingMessage] = useState<MessageRow | null>(null);
 
@@ -2240,7 +2237,7 @@ export function ChatPanel({
             </div>
           )}
 
-          {/* Micro-toolbar superior: Modo (Mensagem vs Nota Interna) e Ferramentas (Playbook, Agendar, Coach, IA) */}
+          {/* Micro-toolbar superior: Modo (Mensagem vs Nota Interna) e Ferramentas (Agendar, Live Sales, IA) */}
           {!isRecording && (
             <div className="flex items-center justify-between gap-2 px-1 text-xs select-none">
               {/* Seletor de Modo: Mensagem vs Nota Interna */}
@@ -2332,20 +2329,6 @@ export function ChatPanel({
                   </button>
                 )}
 
-                {/* Playbook Comercial */}
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setIsPlaybookSheetOpen(true);
-                  }}
-                  className="flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/20 transition-colors cursor-pointer"
-                  title="Playbook Comercial (Procedimentos e Scripts)"
-                >
-                  <BookOpen className="h-3 w-3" />
-                  <span className="hidden sm:inline">Playbook</span>
-                </button>
-
                 {/* Agendar Mensagem */}
                 <button
                   type="button"
@@ -2372,16 +2355,6 @@ export function ChatPanel({
               </div>
             </div>
           )}
-
-          <PlaybookSheet
-            isOpen={isPlaybookSheetOpen}
-            onClose={() => setIsPlaybookSheetOpen(false)}
-            companyId={activeCompanyId || ""}
-            onInsertText={(content) => {
-              setText((prev) => prev + (prev.endsWith(" ") || prev === "" ? "" : " ") + content);
-              setTimeout(() => document.getElementById("chat-input")?.focus(), 100);
-            }}
-          />
 
           <div className="flex items-end gap-2">
             {!isRecording ? (

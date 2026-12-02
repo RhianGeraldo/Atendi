@@ -2118,13 +2118,15 @@ export async function triggerAudioTranscription(
     }
 
     const mimeType =
-      audioFormat === "mp3"
-        ? "audio/mpeg"
-        : audioFormat === "wav"
-          ? "audio/wav"
-          : audioFormat === "m4a"
-            ? "audio/mp4"
-            : "audio/ogg";
+      audioFormat === "webm"
+        ? "audio/webm"
+        : audioFormat === "mp3"
+          ? "audio/mpeg"
+          : audioFormat === "wav"
+            ? "audio/wav"
+            : audioFormat === "m4a"
+              ? "audio/mp4"
+              : "audio/ogg";
     const fileName = `audio.${audioFormat}`;
 
     let response;
