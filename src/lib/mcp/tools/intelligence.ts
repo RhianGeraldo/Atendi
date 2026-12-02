@@ -32,10 +32,12 @@ export const intelligenceTools: McpToolDefinition[] = [
         throw new Error("Conversa não encontrada ou acesso negado.");
       }
 
-      // 2. Buscar análises do Sales Coach
+      // 2. Buscar análises do Sales Coach (incluindo structured_data do Live Sales Coach)
       const { data: analyses, error } = await supabaseAdmin
         .from("sales_coach_analyses")
-        .select("id, analysis_markdown, created_at, created_by, profiles(name)")
+        .select(
+          "id, analysis_markdown, structured_data, last_message_id, created_at, created_by, profiles(name)",
+        )
         .eq("conversation_id", convId)
         .order("created_at", { ascending: false });
 
@@ -47,12 +49,26 @@ export const intelligenceTools: McpToolDefinition[] = [
         conversa_id: convId,
         cliente: conv.contacts?.name,
         total_analises: analyses?.length || 0,
-        analises: (analyses || []).map((a: any) => ({
-          id: a.id,
-          data_analise: a.created_at,
-          avaliador: a.profiles?.name || "IA Sales Coach Automático",
-          conteudo_analise: a.analysis_markdown,
-        })),
+        analises: (analyses || []).map((a: any) => {
+          const sd = a.structured_data || null;
+          const activeStep = Array.isArray(sd?.funnel_steps)
+            ? sd.funnel_steps.find((s: any) => s.status === "in_progress") ||
+              sd.funnel_steps[sd.funnel_steps.length - 1]
+            : null;
+
+          return {
+            id: a.id,
+            data_analise: a.created_at,
+            avaliador: a.profiles?.name || "IA Sales Coach Automático",
+            nota: sd?.awaiting_first_reply ? null : (sd?.score ?? null),
+            aguardando_primeira_resposta: !!sd?.awaiting_first_reply,
+            etapa_atual: activeStep?.title || null,
+            sinal_de_compra: sd?.buying_signal || null,
+            checklist: sd?.system_actions || [],
+            conteudo_analise: a.analysis_markdown,
+            dados_estruturados: sd,
+          };
+        }),
       };
     },
   },

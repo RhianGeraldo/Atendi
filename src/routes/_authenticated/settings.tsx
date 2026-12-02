@@ -116,6 +116,34 @@ import { ContactSourcesTab } from "@/components/settings/contact-sources-tab";
 import { ProtectedMenuRoute } from "@/components/auth/protected-menu-route";
 import { origemPublica } from "@/lib/endereco-publico";
 
+const DEFAULT_SALES_FUNNEL_STEPS = [
+  {
+    id: "step_1",
+    title: "Abordagem & Conexão",
+    description: "Acolha o lead, identifique origem/interesse e abra o diálogo.",
+  },
+  {
+    id: "step_2",
+    title: "Descoberta & Qualificação",
+    description: "Entenda a necessidade, urgência, contexto e perfil do cliente.",
+  },
+  {
+    id: "step_3",
+    title: "Apresentação de Valor",
+    description: "Conecte a oferta e diferenciais do Playbook à necessidade do cliente.",
+  },
+  {
+    id: "step_4",
+    title: "Proposta & Objeções",
+    description: "Ancore valor, apresente condições comerciais e contorne objeções.",
+  },
+  {
+    id: "step_5",
+    title: "Fechamento da Venda",
+    description: "Conduza para decisão final, envio do link/pagamento ou confirmação do pedido.",
+  },
+];
+
 export const Route = createFileRoute("/_authenticated/settings")({
   validateSearch: (search: Record<string, unknown>) => {
     return {
@@ -163,6 +191,11 @@ function SettingsPage() {
     sales_coach_evaluation_prompt: "",
     sales_coach_model: "",
     sales_coach_instances: [] as string[],
+    sales_coach_funnel_steps: DEFAULT_SALES_FUNNEL_STEPS as Array<{
+      id: string;
+      title: string;
+      description: string;
+    }>,
   });
   const [newModelInput, setNewModelInput] = useState("");
 
@@ -323,6 +356,11 @@ function SettingsPage() {
           sales_coach_evaluation_prompt: company.ai_settings.sales_coach_evaluation_prompt || "",
           sales_coach_model: company.ai_settings.sales_coach_model || "",
           sales_coach_instances: company.ai_settings.sales_coach_instances || [],
+          sales_coach_funnel_steps:
+            Array.isArray(company.ai_settings.sales_coach_funnel_steps) &&
+            company.ai_settings.sales_coach_funnel_steps.length >= 2
+              ? company.ai_settings.sales_coach_funnel_steps
+              : DEFAULT_SALES_FUNNEL_STEPS,
         });
       }
     }
@@ -2044,6 +2082,116 @@ function SettingsPage() {
                           setAiSettings({ ...aiSettings, sales_coach_prompt: e.target.value })
                         }
                       />
+                    </div>
+
+                    <Separator />
+
+                    {/* Etapas do Processo de Vendas (Live Sales Coach) */}
+                    <div className="space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <Sparkles className="h-4 w-4 text-amber-500" />
+                            <label className="font-semibold text-sm">
+                              Etapas do Processo de Vendas (Trilha do Live Sales)
+                            </label>
+                          </div>
+                          <p className="text-xs text-muted-foreground mt-0.5">
+                            Define as fases que aparecem na trilha ao vivo do atendimento (ex:
+                            Abordagem → Descoberta → Valor → Proposta → Fechamento).
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className="h-7 text-xs text-muted-foreground hover:text-foreground gap-1 cursor-pointer"
+                            onClick={() =>
+                              setAiSettings({
+                                ...aiSettings,
+                                sales_coach_funnel_steps: DEFAULT_SALES_FUNNEL_STEPS,
+                              })
+                            }
+                          >
+                            <RefreshCw className="h-3 w-3" />
+                            Restaurar padrão
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={aiSettings.sales_coach_funnel_steps.length >= 7}
+                            className="h-7 text-xs gap-1 cursor-pointer"
+                            onClick={() =>
+                              setAiSettings({
+                                ...aiSettings,
+                                sales_coach_funnel_steps: [
+                                  ...aiSettings.sales_coach_funnel_steps,
+                                  {
+                                    id: `step_${Date.now()}`,
+                                    title: `Etapa ${aiSettings.sales_coach_funnel_steps.length + 1}`,
+                                    description: "",
+                                  },
+                                ],
+                              })
+                            }
+                          >
+                            <Plus className="h-3 w-3" />
+                            Adicionar etapa
+                          </Button>
+                        </div>
+                      </div>
+
+                      <div className="space-y-2">
+                        {aiSettings.sales_coach_funnel_steps.map((step, idx) => (
+                          <div
+                            key={step.id || idx}
+                            className="flex flex-col sm:flex-row items-start sm:items-center gap-2 p-2.5 rounded-xl border border-border/70 bg-muted/20"
+                          >
+                            <span className="h-6 w-6 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400 font-bold text-xs flex items-center justify-center shrink-0">
+                              {idx + 1}
+                            </span>
+                            <Input
+                              value={step.title}
+                              placeholder="Nome da etapa (ex: Fechamento da Venda)"
+                              className="h-8 text-xs sm:w-56 shrink-0"
+                              onChange={(e) => {
+                                const updated = [...aiSettings.sales_coach_funnel_steps];
+                                updated[idx] = { ...updated[idx], title: e.target.value };
+                                setAiSettings({ ...aiSettings, sales_coach_funnel_steps: updated });
+                              }}
+                            />
+                            <Input
+                              value={step.description}
+                              placeholder="O que o vendedor deve fazer nesta fase..."
+                              className="h-8 text-xs flex-1"
+                              onChange={(e) => {
+                                const updated = [...aiSettings.sales_coach_funnel_steps];
+                                updated[idx] = { ...updated[idx], description: e.target.value };
+                                setAiSettings({ ...aiSettings, sales_coach_funnel_steps: updated });
+                              }}
+                            />
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              disabled={aiSettings.sales_coach_funnel_steps.length <= 2}
+                              title="Remover etapa"
+                              className="h-7 w-7 text-muted-foreground hover:text-destructive shrink-0 cursor-pointer"
+                              onClick={() => {
+                                const updated = aiSettings.sales_coach_funnel_steps.filter(
+                                  (_, i) => i !== idx,
+                                );
+                                setAiSettings({ ...aiSettings, sales_coach_funnel_steps: updated });
+                              }}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </Button>
+                          </div>
+                        ))}
+                      </div>
                     </div>
 
                     <Separator />

@@ -55,6 +55,7 @@ import { NewDirectChatDialog } from "@/components/team-chat/new-direct-chat-dial
 import { MessageSquare, Users } from "lucide-react";
 import { toast } from "sonner";
 import { syncMissingWhatsAppGroupsAction } from "@/lib/api/chat.functions";
+import { useCopilot } from "@/hooks/use-copilot";
 
 export type { ConvRow, MessageRow, Status, TabType };
 
@@ -83,6 +84,7 @@ function ConversationsPage() {
   } = Route.useSearch();
   const navigate = Route.useNavigate();
   const qc = useQueryClient();
+  const { setScreenContext } = useCopilot();
   const isDesktop = useMediaQuery("(min-width: 768px)");
   const [tab, setTab] = useState<TabType>(searchTab || "waiting");
   const [search, setSearch] = useState("");
@@ -108,6 +110,16 @@ function ConversationsPage() {
     }
     return true;
   });
+
+  // Garante que o Live Sales Coach abra a sidebar lateral automaticamente quando acionado
+  useEffect(() => {
+    const handleOpenLiveSales = () => {
+      setShowSidebar(true);
+    };
+    window.addEventListener("open-live-sales", handleOpenLiveSales);
+    return () => window.removeEventListener("open-live-sales", handleOpenLiveSales);
+  }, []);
+
   const [showTeamSidebar, setShowTeamSidebar] = useState(false);
   const { selectedUnitId } = useUnit();
   const [instanceFilter, setInstanceFilter] = useState<string | null>(null);
@@ -707,7 +719,10 @@ function ConversationsPage() {
           return rpcData as typeof counts;
         }
       } catch (e) {
-        console.warn("[Conversations] Falha na RPC get_conversation_tab_counts, fallback manual:", e);
+        console.warn(
+          "[Conversations] Falha na RPC get_conversation_tab_counts, fallback manual:",
+          e,
+        );
       }
 
       let selectString =
@@ -1499,12 +1514,7 @@ function ConversationsPage() {
 
               if (unreadIncrement > 0) {
                 const tabKey = isGroup ? "groups" : targetStatus;
-                updateUnreadCountsInCache(
-                  tabKey,
-                  0,
-                  unreadIncrement,
-                  existingConv as ConvRow,
-                );
+                updateUnreadCountsInCache(tabKey, 0, unreadIncrement, existingConv as ConvRow);
               }
             } else {
               // Conversa não estava carregada no cache: busca e injeta de forma atômica no topo de 'waiting'
@@ -1738,6 +1748,23 @@ function ConversationsPage() {
     }
     return null;
   }, [filtered, directSelectedConv, selectedId, lastSelectedConv]);
+
+  // Alimenta o contexto do Copilot Global com os dados da conversa ativa
+  useEffect(() => {
+    if (selected) {
+      setScreenContext({
+        screen: "conversations",
+        conversationId: selected.id,
+        contactId: selected.contact?.id,
+        contactName: selected.contact?.name,
+        contactPhone: selected.contact?.phone,
+        source: selected.contact?.source,
+        unitId: selected.unit_id || selected.contact?.unit_id,
+      });
+    } else {
+      setScreenContext({ screen: "conversations" });
+    }
+  }, [selected, setScreenContext]);
 
   const handleSelectConversation = useCallback(
     (c: ConvRow) => {

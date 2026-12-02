@@ -266,8 +266,10 @@ export function ChatPanel({
 
   const showCoach =
     hasAiConfigured &&
-    (aiSettings?.sales_coach_active_instances?.includes(conv.whatsapp_instance_id!) ||
-      !aiSettings?.sales_coach_active_instances?.length);
+    (aiSettings?.sales_coach_instances?.includes(conv.whatsapp_instance_id!) ||
+      aiSettings?.sales_coach_active_instances?.includes(conv.whatsapp_instance_id!) ||
+      (!aiSettings?.sales_coach_instances?.length &&
+        !aiSettings?.sales_coach_active_instances?.length));
 
   useEffect(() => {
     const handleInsert = (e: any) => {
@@ -2310,49 +2312,23 @@ export function ChatPanel({
                   <span className="sm:hidden">Corrigir IA</span>
                 </button>
 
-                {/* Sales Coach */}
+                {/* Live Sales Coach */}
                 {showCoach && (
                   <button
                     type="button"
-                    disabled={isCoaching}
-                    onClick={async (e) => {
+                    onClick={(e) => {
                       e.stopPropagation();
-                      if (isCoaching) return;
-                      setIsCoaching(true);
-                      try {
-                        toast.loading("Sales Coach analisando a conversa...", {
-                          id: "coach",
-                        });
-                        await salesCoachAction({ data: { conversationId: conv.id } });
-                        const res = await salesCoachSuggestAction({
-                          data: { conversationId: conv.id },
-                        });
-                        if (res?.success && res.text) {
-                          await send.mutateAsync({
-                            content: `🤖 **Guia Tático do Coach**\n\n${res.text}`,
-                            isInternal: true,
-                          });
-                          toast.success("Guia Tático adicionado às notas internas!", {
-                            id: "coach",
-                          });
-                        } else {
-                          toast.dismiss("coach");
-                        }
-                      } catch (err: any) {
-                        toast.error(err.message || "Falha ao gerar análise", { id: "coach" });
-                      } finally {
-                        setIsCoaching(false);
+                      if (!showSidebar && onToggleSidebar) {
+                        onToggleSidebar();
                       }
+                      window.dispatchEvent(new CustomEvent("open-live-sales"));
                     }}
-                    className="flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium text-amber-600 dark:text-amber-400 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/20 transition-colors cursor-pointer disabled:opacity-50"
-                    title="Sales Coach (Analisar com IA)"
+                    className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold text-amber-600 dark:text-amber-400 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 transition-all cursor-pointer shadow-2xs hover:scale-[1.02]"
+                    title="Live Sales Coach (Abrir Co-piloto de Vendas)"
                   >
-                    {isCoaching ? (
-                      <Loader2 className="h-3 w-3 animate-spin" />
-                    ) : (
-                      <Bot className="h-3 w-3" />
-                    )}
-                    <span className="hidden sm:inline">Coach</span>
+                    <Bot className="h-3.5 w-3.5 text-amber-500" />
+                    <span>Live Sales</span>
+                    <span className="h-1.5 w-1.5 rounded-full bg-amber-500 animate-pulse" />
                   </button>
                 )}
 

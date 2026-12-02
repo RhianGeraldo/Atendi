@@ -1732,8 +1732,7 @@ export const toggleAiAction = createServerFn({ method: "POST" })
         .single();
 
       if (conv) {
-        const effectiveCompanyId =
-          conv.company_id || (conv.contacts as any)?.company_id;
+        const effectiveCompanyId = conv.company_id || (conv.contacts as any)?.company_id;
 
         // Busca a última mensagem da conversa (ignorando notas internas)
         const { data: latestMsg } = await supabaseAdmin
@@ -3372,6 +3371,922 @@ export const salesCoachSuggestAction = createServerFn({ method: "POST" })
     }
 
     return { success: true, text: suggestion.trim() };
+  });
+
+// ============================================================================
+// LIVE SALES COACH COPILOT (CO-PILOTO DE VENDAS AO VIVO EM TEMPO REAL)
+// ============================================================================
+
+export interface LiveSalesCoachData {
+  score: number;
+  score_breakdown: {
+    empatia: number;
+    investigacao: number;
+    playbook: number;
+    conducao: number;
+  };
+  funnel_steps: Array<{
+    id: string;
+    title: string;
+    status: "completed" | "in_progress" | "pending";
+    description?: string;
+  }>;
+  tactical_suggestion: {
+    objective: string;
+    strategy: string;
+    suggested_speech: string;
+  };
+  live_corrections: Array<{
+    severity: "warning" | "tip" | "danger";
+    message: string;
+  }>;
+  system_actions: Array<{
+    type: "set_source" | "set_unit" | "create_opportunity" | "create_task";
+    label: string;
+    description?: string;
+    payload: Record<string, any>;
+    applied?: boolean;
+  }>;
+  facts_memory: {
+    procedures_interested: string[];
+    client_pain_points: string[];
+    budget_or_price_mentioned?: string | null;
+    preferred_days_or_unit?: string | null;
+    current_objection?: string | null;
+  };
+  buying_signal?: {
+    detected: boolean;
+    label?: string | null;
+  };
+  last_analyzed_message_id?: string;
+  awaiting_first_reply?: boolean;
+}
+
+export interface SalesCoachFunnelStepConfig {
+  id: string;
+  title: string;
+  description: string;
+}
+
+export const DEFAULT_SALES_COACH_FUNNEL_STEPS: SalesCoachFunnelStepConfig[] = [
+  {
+    id: "step_1",
+    title: "Abordagem & Conexão",
+    description: "Acolha o lead, identifique origem/interesse e abra o diálogo.",
+  },
+  {
+    id: "step_2",
+    title: "Descoberta & Qualificação",
+    description: "Entenda a necessidade, urgência, contexto e perfil do cliente.",
+  },
+  {
+    id: "step_3",
+    title: "Apresentação de Valor",
+    description: "Conecte a oferta e diferenciais do Playbook à necessidade do cliente.",
+  },
+  {
+    id: "step_4",
+    title: "Proposta & Objeções",
+    description: "Ancore valor, apresente condições comerciais e contorne objeções.",
+  },
+  {
+    id: "step_5",
+    title: "Fechamento da Venda",
+    description: "Conduza para decisão final, envio do link/pagamento ou confirmação do pedido.",
+  },
+];
+
+function resolveSalesCoachFunnelSteps(aiSettings: any): SalesCoachFunnelStepConfig[] {
+  const custom = aiSettings?.sales_coach_funnel_steps;
+  if (Array.isArray(custom) && custom.length >= 2) {
+    const valid = custom
+      .filter((s: any) => s && typeof s.title === "string" && s.title.trim().length > 0)
+      .map((s: any, idx: number) => ({
+        id: s.id || `step_${idx + 1}`,
+        title: s.title.trim(),
+        description: typeof s.description === "string" ? s.description.trim() : "",
+      }));
+    if (valid.length >= 2) return valid;
+  }
+  return DEFAULT_SALES_COACH_FUNNEL_STEPS;
+}
+
+export const liveSalesCoachAction = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator(
+    z.object({
+      conversationId: z.string().uuid(),
+      forceRefresh: z.boolean().optional(),
+    }),
+  )
+  .handler(async ({ data, context }) => {
+    await assertConversationAccess(context.userId, data.conversationId);
+    const { userId } = context;
+
+    // 1. Obter conversa, contato e empresa
+    const { data: conv, error: convErr } = await supabaseAdmin
+      .from("conversations")
+      .select(
+        `
+        id,
+        unit_id,
+        whatsapp_instance_id,
+        contacts(
+          id,
+          company_id,
+          name,
+          phone,
+          source,
+          source_details,
+          unit_id,
+          units(name)
+        )
+      `,
+      )
+      .eq("id", data.conversationId)
+      .single();
+
+    if (convErr || !conv) throw new Error("Conversa não encontrada.");
+
+    const contact = (conv as any).contacts;
+    const companyId = contact?.company_id;
+    if (!companyId) throw new Error("ID da empresa não encontrado.");
+    const contactName = contact?.name || "Cliente";
+
+    // 2. Obter configurações de IA da empresa, perfil da vendedora e últimas mensagens em paralelo
+    const [companyRes, messagesRes, sellerProfileRes] = await Promise.all([
+      supabaseAdmin
+        .from("companies")
+        .select("id, name, ai_settings, custom_variables")
+        .eq("id", companyId)
+        .single(),
+      supabaseAdmin
+        .from("messages")
+        .select("id, content, sender_type, media_type, created_at, is_internal, transcription")
+        .eq("conversation_id", data.conversationId)
+        .eq("is_internal", false)
+        .neq("sender_type", "system")
+        .order("created_at", { ascending: false })
+        .limit(20),
+      supabaseAdmin.from("profiles").select("name").eq("id", userId).maybeSingle(),
+    ]);
+
+    const company = companyRes.data;
+    const aiSettings = (company?.ai_settings as any) || {};
+    const configuredFunnelSteps = resolveSalesCoachFunnelSteps(aiSettings);
+    const messages = messagesRes.data;
+    const sellerFirstName =
+      sellerProfileRes.data?.name?.trim().split(/\s+/)[0] || "Vendedora";
+
+    if (!messages || messages.length === 0) {
+      // Conversa recém-criada sem mensagens: orienta como iniciar a venda usando as etapas configuradas
+      const initialGuidance: LiveSalesCoachData = {
+        score: 10,
+        score_breakdown: { empatia: 10, investigacao: 10, playbook: 10, conducao: 10 },
+        funnel_steps: configuredFunnelSteps.map((step, idx) => ({
+          id: step.id,
+          title: step.title,
+          status: idx === 0 ? "in_progress" : "pending",
+          description: step.description,
+        })),
+        tactical_suggestion: {
+          objective: `${sellerFirstName}, dê as boas-vindas e descubra o que ${contactName} procura hoje.`,
+          strategy: "Abordagem calorosa + pergunta aberta",
+          suggested_speech: `Olá, ${contactName}! Tudo bem? Como posso te ajudar hoje?`,
+        },
+        live_corrections: [],
+        system_actions: [],
+        facts_memory: {
+          procedures_interested: [],
+          client_pain_points: [],
+          budget_or_price_mentioned: null,
+          preferred_days_or_unit: null,
+          current_objection: null,
+        },
+        awaiting_first_reply: true,
+      };
+
+      return {
+        success: true,
+        cached: false,
+        data: initialGuidance,
+        lastAnalyzedAt: new Date().toISOString(),
+      };
+    }
+
+    const latestMessageId = messages[0].id;
+
+    // 3. Obter última análise salva no banco de dados (Cache)
+    const { data: latestAnalysis } = await supabaseAdmin
+      .from("sales_coach_analyses")
+      .select("id, structured_data, last_message_id, created_at")
+      .eq("conversation_id", data.conversationId)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    // CACHE INTELIGENTE: Se não for forçado e a última mensagem for idêntica, retorna cache instantâneo
+    // sincronizando o status de conclusão dos checklists com o estado real do banco!
+    if (
+      !data.forceRefresh &&
+      latestAnalysis?.structured_data &&
+      latestAnalysis.last_message_id === latestMessageId
+    ) {
+      const cachedData = latestAnalysis.structured_data as LiveSalesCoachData;
+      let syncedActions = cachedData.system_actions || [];
+
+      if (syncedActions.length > 0) {
+        const hasPendingOppAction = syncedActions.some(
+          (a) => a.type === "create_opportunity" && !a.applied,
+        );
+        let hasOpenOpp = false;
+        if (hasPendingOppAction && contact?.id) {
+          const { data: oppCheck } = await supabaseAdmin
+            .from("opportunities")
+            .select("id")
+            .eq("contact_id", contact.id)
+            .eq("status", "open")
+            .limit(1);
+          hasOpenOpp = !!(oppCheck && oppCheck.length > 0);
+        }
+
+        syncedActions = syncedActions.map((act) => {
+          if (act.applied) return act;
+          if (act.type === "set_source" && contact?.source) return { ...act, applied: true };
+          if (act.type === "set_unit" && (contact?.unit_id || conv.unit_id)) {
+            return { ...act, applied: true };
+          }
+          if (act.type === "create_opportunity" && hasOpenOpp) return { ...act, applied: true };
+          return act;
+        });
+      }
+
+      return {
+        success: true,
+        cached: true,
+        data: { ...cachedData, system_actions: syncedActions },
+        lastAnalyzedAt: latestAnalysis.created_at,
+      };
+    }
+
+    // 4. Resolver motor e chave de IA da empresa
+    let provider =
+      aiSettings.engines?.sales_coach ||
+      aiSettings.engines?.chatbot ||
+      aiSettings.engines?.text;
+    let apiKey = provider && provider !== "none" ? aiSettings.keys?.[provider] : null;
+
+    // Se o provedor primário não tem chave válida, busca qualquer provedor configurado
+    if (!apiKey) {
+      if (aiSettings.keys?.openai) {
+        provider = "openai";
+        apiKey = aiSettings.keys.openai;
+      } else if (aiSettings.keys?.openrouter) {
+        provider = "openrouter";
+        apiKey = aiSettings.keys.openrouter;
+      } else if (aiSettings.keys?.groq) {
+        provider = "groq";
+        apiKey = aiSettings.keys.groq;
+      } else if (process.env.OPENAI_API_KEY) {
+        provider = "openai";
+        apiKey = process.env.OPENAI_API_KEY;
+      } else if (process.env.OPENROUTER_API_KEY) {
+        provider = "openrouter";
+        apiKey = process.env.OPENROUTER_API_KEY;
+      } else if (process.env.GROQ_API_KEY) {
+        provider = "groq";
+        apiKey = process.env.GROQ_API_KEY;
+      }
+    }
+
+    if (!provider || !apiKey) {
+      throw new Error(
+        "Nenhuma chave de IA configurada. Configure OpenAI, OpenRouter ou Groq em Configurações > IA.",
+      );
+    }
+
+    // 5. Coletar unidades e etapas do funil para sugestões automáticas precisas
+    const { data: compPipelines } = await supabaseAdmin
+      .from("pipelines")
+      .select("id")
+      .eq("company_id", companyId);
+    const pipeIds = (compPipelines || []).map((p) => p.id);
+
+    const [unitsRes, stagesRes, existingOppsRes, packagesRes] = await Promise.all([
+      supabaseAdmin
+        .from("units")
+        .select("id, name")
+        .eq("company_id", companyId)
+        .eq("active", true),
+      pipeIds.length > 0
+        ? supabaseAdmin
+            .from("pipeline_stages")
+            .select("id, name")
+            .in("pipeline_id", pipeIds)
+            .order("order", { ascending: true })
+        : Promise.resolve({ data: [] }),
+      contact?.id
+        ? supabaseAdmin
+            .from("opportunities")
+            .select("id, title, value, status, stage_id, pipeline_stages(name)")
+            .eq("contact_id", contact.id)
+            .eq("status", "open")
+            .limit(1)
+        : Promise.resolve({ data: [] }),
+      supabaseAdmin
+        .from("company_services_packages")
+        .select(
+          "name, strategic_role, sessions_count, anchor_price, installment_text, installment_value, cash_price, bonus_gift, sales_pitch",
+        )
+        .eq("company_id", companyId)
+        .eq("is_active", true)
+        .order("order_index", { ascending: true })
+        .limit(15),
+    ]);
+
+    const companyUnits = unitsRes.data || [];
+    const pipelineStages = ((stagesRes as any).data || []).map((s: any) => ({
+      id: s.id,
+      name: s.name,
+    }));
+    const openOpp = (existingOppsRes as any).data?.[0];
+    const activePackages = ((packagesRes as any).data || []) as any[];
+    const salesStrategy = ((company as any)?.custom_variables as any)?.sales_strategy || null;
+
+    const catalogSummary =
+      activePackages.length > 0
+        ? activePackages
+            .map((pkg) => {
+              const parts = [`- ${pkg.name}`];
+              if (pkg.strategic_role) parts.push(`[${pkg.strategic_role}]`);
+              if (pkg.installment_text) parts.push(`Parcelado: ${pkg.installment_text}`);
+              else if (pkg.installment_value) {
+                parts.push(`Parcelado: 12x R$ ${Number(pkg.installment_value).toFixed(2)}`);
+              }
+              if (pkg.cash_price) parts.push(`À vista: R$ ${Number(pkg.cash_price).toFixed(2)}`);
+              if (pkg.bonus_gift) parts.push(`Bônus: ${pkg.bonus_gift}`);
+              if (pkg.sales_pitch) parts.push(`Dica: ${pkg.sales_pitch}`);
+              return parts.join(" | ");
+            })
+            .join("\n")
+        : "";
+
+    // 6. Formatar o histórico recente de mensagens (somente conversa real cliente x vendedora)
+    const contactMsgCount = messages.filter((m) => m.sender_type === "contact").length;
+    const agentMsgCount = messages.filter((m) => m.sender_type === "agent").length;
+
+    const formattedHistory = messages
+      .slice()
+      .reverse()
+      .map((m) => {
+        const role = m.sender_type === "contact" ? contactName : sellerFirstName;
+        const text =
+          m.media_type === "text"
+            ? m.content
+            : m.transcription
+              ? `[Áudio transcrito]: ${m.transcription}`
+              : `[Mídia: ${m.media_type}]`;
+        return `${role}: ${text}`;
+      })
+      .join("\n");
+
+    const playbookSummary = await getCompanyPlaybookSummary(companyId);
+    const prevMemory = (latestAnalysis?.structured_data as any)?.facts_memory;
+
+    // 7. Montar o System Prompt especializado do Live Sales Coach
+    const customPrompt = aiSettings.sales_coach_prompt || "";
+    const funnelStepsTemplate = JSON.stringify(
+      configuredFunnelSteps.map((s) => ({
+        id: s.id,
+        title: s.title,
+        status: "completed | in_progress | pending",
+        description: s.description || "Explicação curta do status da etapa",
+      })),
+      null,
+      4,
+    );
+
+    const stageAndScoringGuardrail =
+      agentMsgCount === 0
+        ? `=== REGRAS OBRIGATÓRIAS DE INÍCIO DE ATENDIMENTO ===
+- Mensagens do cliente até agora: ${contactMsgCount}
+- Mensagens enviadas por ${sellerFirstName} até agora: 0 (ZERO — ${sellerFirstName} ainda NÃO respondeu!)
+- REGRA CRÍTICA DE ETAPAS: Como ${sellerFirstName} ainda não respondeu, a Etapa 1 OBRIGATORIAMENTE deve ter status "in_progress" e TODAS as demais etapas devem ter status "pending". NUNCA marque a Etapa 1 como "completed" só porque o cliente mandou a primeira mensagem!
+- REGRA CRÍTICA DE NOTA: Como o atendimento ainda nem começou, NÃO penalize ${sellerFirstName} com nota 5.0 ou baixa e NÃO gere alertas de erro ("danger" ou "warning"). Retorne score 10.0 e foque 100% em ditar a melhor 1ª mensagem de abordagem.`
+        : `=== REGRAS OBRIGATÓRIAS DE AVALIAÇÃO JUSTA E ETAPAS ===
+- Mensagens do cliente: ${contactMsgCount} | Mensagens de ${sellerFirstName}: ${agentMsgCount}
+- AVALIAÇÃO JUSTA: Avalie APENAS o que já aconteceu até este momento da conversa. NUNCA diminua a nota de ${sellerFirstName} porque etapas futuras (como proposta ou fechamento) ainda não aconteceram! Se ela conduziu bem o início da conversa, a nota deve ser alta (8.0 a 10.0).
+- PROGRESSÃO REAL DE ETAPAS: Uma etapa só pode receber status "completed" se houver evidência clara nas mensagens de ${sellerFirstName} de que ela cumpriu o objetivo daquela etapa. Jamais pule etapas sem conversa real.`;
+
+    const systemPrompt = `Você é o Diretor Comercial e Sales Coach AO VIVO da empresa "${company?.name || "Empresa"}".
+Você está falando diretamente no ouvido de ${sellerFirstName} (quem está atendendo o cliente agora no WhatsApp/Instagram), ditando exatamente o próximo passo para conduzir a conversa até o fechamento da venda.
+
+Seu papel diretivo:
+1. Avalie a condução da venda até aqui de forma justa e proporcional ao momento atual da conversa (0 a 10).
+2. Marque na trilha de etapas exatamente o que já foi concluído, em qual etapa ${sellerFirstName} está AGORA e o que falta até o fechamento.
+3. Dite em 1 frase curta e direta, chamando pelo nome ("${sellerFirstName}, faça isso..."), o que ela precisa falar ou perguntar AGORA para o cliente.
+4. Entregue a mensagem pronta e natural para ela enviar com 1 clique.
+5. Se ${sellerFirstName} cometeu algum deslize real (ex: jogou preço sem gerar valor, não investigou a necessidade, deixou sem CTA), dê um alerta direto e construtivo chamando pelo nome. Se não houve erro, deixe "live_corrections" vazio [].
+6. Monte o checklist de ações operacionais que ela deve marcar com 1 clique agora (ex: preencher origem, vincular unidade, criar oportunidade no CRM, agendar follow-up).
+
+${stageAndScoringGuardrail}
+
+=== REGRAS DE ALTA CONVERSÃO NO WHATSAPP ===
+- COPY CURTA E HUMANA: A "suggested_speech" deve ter NO MÁXIMO 2 a 3 linhas curtas, linguagem natural de WhatsApp, fazendo APENAS 1 pergunta por vez e sempre terminando com um gancho de resposta (micro-compromisso). Nunca escreva textões ou e-mails.
+- OBJEÇÕES (MÉTODO AIP): Se o cliente levantar objeção ("tá caro", "vou pensar", "vou ver com meu marido/sócio"), aplique Acolher -> Isolar a dúvida -> Pivotar usando os argumentos do Playbook ou opções de parcelamento/downsell do Catálogo abaixo — nunca dê desconto seco.
+- SINAIS DE COMPRA: Detecte sinais claros de fechamento (perguntou sobre Pix, parcelamento, prazo, disponibilidade, comparou planos ou demonstrou urgência). Se detectar, marque "buying_signal.detected = true" e use Fechamento Alternativo ("A ou B", ex: "Prefere garantir pelo Pix ou parcelado no cartão?").
+
+=== DADOS DO ATENDIMENTO ===
+- Quem está atendendo: ${sellerFirstName}
+- Nome do Cliente: ${contactName}
+- Telefone: ${contact.phone || "Não informado"}
+- Origem Atual no Sistema: ${contact.source || "NÃO PREENCHIDA (Vazia)"} ${contact.source_details ? `(${contact.source_details})` : ""}
+- Unidade Atual: ${contact.units?.name || "NÃO VINCULADA (Vazia)"}
+- Oportunidade Aberta no CRM: ${openOpp ? `Sim: "${openOpp.title}" - R$ ${openOpp.value || 0} na etapa "${(openOpp as any).pipeline_stages?.name || ""}"` : "NÃO POSSUI OPORTUNIDADE ABERTA NO CRM"}
+
+=== UNIDADES DISPONÍVEIS DA EMPRESA ===
+${companyUnits.map((u) => `- [ID: ${u.id}] ${u.name}`).join("\n") || "Nenhuma unidade cadastrada"}
+
+=== ETAPAS DISPONÍVEIS DO PIPELINE CRM ===
+${pipelineStages.map((s) => `- [ID: ${s.id}] ${s.name}`).join("\n") || "Nenhuma etapa cadastrada"}
+
+${catalogSummary ? `=== CATÁLOGO OFICIAL DE SERVIÇOS, PACOTES E PREÇOS ===\nUse EXATAMENTE estes nomes e valores oficiais (nunca invente preços):\n${catalogSummary}\n` : ""}
+
+${salesStrategy ? `=== ESTRATÉGIA COMERCIAL (UPSELL / DOWNSELL / ANCORAGEM) ===\n${JSON.stringify(salesStrategy)}\n` : ""}
+
+${prevMemory ? `=== MEMÓRIA DE FATOS ANTERIORES DA CONVERSA ===\n${JSON.stringify(prevMemory, null, 2)}\n` : ""}
+
+${playbookSummary ? `=== PLAYBOOK OFICIAL & REGRAS COMERCIAIS DA EMPRESA ===\n${playbookSummary}\n` : ""}
+
+${customPrompt ? `=== DIRETRIZES PERSONALIZADAS DA EMPRESA ===\n${customPrompt}\n` : ""}
+
+=== FORMATO OBRIGATÓRIO DE RESPOSTA ===
+Você deve responder ESTRITAMENTE em formato JSON VÁLIDO (sem qualquer texto, introdução ou explicação antes ou depois do bloco JSON).
+Mantenha EXATAMENTE as mesmas etapas e títulos em "funnel_steps" definidos abaixo, apenas preenchendo o "status" ("completed", "in_progress" ou "pending") e uma "description" curta sobre o momento atual daquela etapa.
+O JSON deve ter EXATAMENTE a seguinte estrutura:
+{
+  "score": number, // Nota geral de 0.0 a 10.0 do atendimento
+  "score_breakdown": {
+    "empatia": number, // 0 a 10
+    "investigacao": number, // 0 a 10
+    "playbook": number, // 0 a 10 (se seguiu as regras e diferenciais da empresa)
+    "conducao": number // 0 a 10 (condução ativa do fechamento da venda)
+  },
+  "buying_signal": {
+    "detected": boolean, // true APENAS se o cliente deu sinal claro de intenção de compra/fechamento agora
+    "label": "Frase curtíssima do sinal (ex: 'Perguntou sobre parcelamento', 'Pediu link/Pix') ou null"
+  },
+  "funnel_steps": ${funnelStepsTemplate},
+  "tactical_suggestion": {
+    "objective": "Comando direto chamando pelo nome, ex: '${sellerFirstName}, pergunte qual oferta ela viu e o que deseja resolver antes de falar preço.'",
+    "strategy": "Técnica comercial curta (ex: Pergunta aberta + ancoragem)",
+    "suggested_speech": "Texto pronto, natural e humanizado em primeira pessoa para ${sellerFirstName} enviar agora ao cliente no WhatsApp."
+  },
+  "live_corrections": [
+    {
+      "severity": "warning" | "tip" | "danger",
+      "message": "Correção direta chamando pelo nome, ex: '${sellerFirstName}, evite mandar o valor seco — conecte antes aos benefícios!'"
+    }
+  ],
+  "system_actions": [
+    // Checklist de ações com 1 clique (use verbos no imperativo curtos):
+    // Se o contato ainda não tiver origem e foi identificada origem por anúncio ou mensagem:
+    // { "type": "set_source", "label": "Definir origem: Meta Ads Promoção", "payload": { "source": "Meta Ads", "source_details": "Promoção" } }
+    // Se o contato ainda não tiver unidade e citou bairro ou preferência:
+    // { "type": "set_unit", "label": "Vincular unidade: [Nome]", "payload": { "unit_id": "[UUID exato das unidades acima]" } }
+    // Se o contato demonstrou interesse em comprar e não tem oportunidade aberta:
+    // { "type": "create_opportunity", "label": "Criar oportunidade: [Produto/Oferta]", "payload": { "title": "[Nome]", "value": 0, "stage_id": "[UUID etapa]" } }
+    // Se o cliente pediu retorno futuro:
+    // { "type": "create_task", "label": "Agendar follow-up", "payload": { "title": "Acompanhar cliente", "due_date": "ISO string" } }
+  ],
+  "facts_memory": {
+    "procedures_interested": ["Produtos, serviços ou ofertas de interesse mencionados"],
+    "client_pain_points": ["Necessidades, dores ou desejos mencionados"],
+    "budget_or_price_mentioned": "Valores ou 'Não mencionado'",
+    "preferred_days_or_unit": "Preferências citadas",
+    "current_objection": "Objeção atual do cliente ou null"
+  }
+}`;
+
+    let rawOutput = "";
+    const customModel = aiSettings.sales_coach_model;
+
+    try {
+      if (provider === "openai") {
+        let openaiModel = "gpt-4o-mini";
+        if (customModel) {
+          if (!customModel.includes("/")) {
+            openaiModel = customModel;
+          } else if (customModel.startsWith("openai/")) {
+            openaiModel = customModel.replace("openai/", "");
+          }
+        }
+        const response = await fetch("https://api.openai.com/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            model: openaiModel,
+            temperature: 0.3,
+            response_format: { type: "json_object" },
+            messages: [
+              { role: "system", content: systemPrompt },
+              {
+                role: "user",
+                content: `Analise o histórico da conversa abaixo e gere o JSON do Live Sales Coach:\n\n${formattedHistory}`,
+              },
+            ],
+          }),
+        });
+        if (!response.ok) {
+          const errText = await response.text();
+          throw new Error(`OpenAI Erro ${response.status}: ${errText}`);
+        }
+        const json = await response.json();
+        rawOutput = json.choices[0].message.content;
+      } else if (provider === "groq") {
+        const groqModel =
+          customModel && !customModel.startsWith("openai/") && !customModel.startsWith("anthropic/") && !customModel.startsWith("google/")
+            ? customModel
+            : "llama-3.3-70b-versatile";
+        const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            model: groqModel,
+            temperature: 0.3,
+            response_format: { type: "json_object" },
+            messages: [
+              { role: "system", content: systemPrompt },
+              {
+                role: "user",
+                content: `Analise o histórico da conversa abaixo e gere o JSON do Live Sales Coach:\n\n${formattedHistory}`,
+              },
+            ],
+          }),
+        });
+        if (!response.ok) {
+          const errText = await response.text();
+          throw new Error(`Groq Erro ${response.status}: ${errText}`);
+        }
+        const json = await response.json();
+        rawOutput = json.choices[0].message.content;
+      } else if (provider === "openrouter") {
+        const model = customModel || aiSettings.active_chatbot_model || "openai/gpt-4o-mini";
+        let response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            model: model,
+            temperature: 0.3,
+            response_format: { type: "json_object" },
+            messages: [
+              { role: "system", content: systemPrompt },
+              {
+                role: "user",
+                content: `Analise o histórico da conversa abaixo e gere o JSON do Live Sales Coach:\n\n${formattedHistory}`,
+              },
+            ],
+          }),
+        });
+
+        // Caso o modelo do OpenRouter recuse o parâmetro response_format (ex: erro 400), tenta sem ele
+        if (!response.ok && response.status === 400) {
+          response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${apiKey}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              model: model,
+              temperature: 0.3,
+              messages: [
+                { role: "system", content: systemPrompt },
+                {
+                  role: "user",
+                  content: `Analise o histórico da conversa abaixo e gere o JSON do Live Sales Coach:\n\n${formattedHistory}`,
+                },
+              ],
+            }),
+          });
+        }
+
+        if (!response.ok) {
+          const errText = await response.text();
+          throw new Error(`OpenRouter Erro ${response.status}: ${errText}`);
+        }
+        const json = await response.json();
+        rawOutput = json.choices[0].message.content;
+      } else {
+        throw new Error(`Provedor de IA não suportado pelo Live Sales Coach: ${provider}`);
+      }
+    } catch (e: any) {
+      console.error("[liveSalesCoachAction] Error in LLM call:", e);
+      throw new Error(`Falha no motor de IA do Live Sales: ${e.message}`);
+    }
+
+    // 8. Fazer o parse resiliente do JSON gerado
+    let structuredData: LiveSalesCoachData;
+    try {
+      const cleanJson = rawOutput
+        .replace(/^```json\s*/i, "")
+        .replace(/^```\s*/i, "")
+        .replace(/\s*```$/i, "")
+        .trim();
+
+      try {
+        structuredData = JSON.parse(cleanJson);
+      } catch {
+        // Fallback: extrai do primeiro '{' até o último '}'
+        const firstBrace = rawOutput.indexOf("{");
+        const lastBrace = rawOutput.lastIndexOf("}");
+        if (firstBrace !== -1 && lastBrace !== -1 && lastBrace > firstBrace) {
+          structuredData = JSON.parse(rawOutput.substring(firstBrace, lastBrace + 1));
+        } else {
+          throw new Error("Formato inválido");
+        }
+      }
+      structuredData.last_analyzed_message_id = latestMessageId;
+
+      // Trava determinística: se a vendedora ainda não enviou nenhuma mensagem,
+      // o atendimento está na Fase 1 aguardando a 1ª resposta (nunca na Fase 2 com nota 5.0!)
+      if (agentMsgCount === 0) {
+        structuredData.awaiting_first_reply = true;
+        structuredData.buying_signal = { detected: false, label: null };
+        structuredData.score = 10;
+        structuredData.score_breakdown = {
+          empatia: 10,
+          investigacao: 10,
+          playbook: 10,
+          conducao: 10,
+        };
+        structuredData.funnel_steps = configuredFunnelSteps.map((step, idx) => ({
+          id: step.id,
+          title: step.title,
+          status: idx === 0 ? "in_progress" : "pending",
+          description:
+            structuredData.funnel_steps?.[idx]?.description || step.description,
+        }));
+        structuredData.live_corrections = (structuredData.live_corrections || []).filter(
+          (c) => c.severity === "tip",
+        );
+      } else {
+        structuredData.awaiting_first_reply = false;
+      }
+    } catch (err: any) {
+      console.error("[liveSalesCoachAction] Failed to parse JSON:", rawOutput);
+      throw new Error("A IA gerou uma resposta em formato inválido. Tente novamente.");
+    }
+
+    // 9. Salvar no banco de dados na tabela sales_coach_analyses
+    const summaryMarkdown = `## Live Sales Coach Score: ${structuredData.score}/10\n\n**Próximo Passo:** ${structuredData.tactical_suggestion?.objective || ""}\n**Sugestão:** "${structuredData.tactical_suggestion?.suggested_speech || ""}"`;
+
+    await supabaseAdmin.from("sales_coach_analyses").insert({
+      conversation_id: data.conversationId,
+      company_id: companyId,
+      analysis_markdown: summaryMarkdown,
+      structured_data: structuredData as any,
+      last_message_id: latestMessageId,
+      created_by: userId,
+    });
+
+    return {
+      success: true,
+      cached: false,
+      data: structuredData,
+      lastAnalyzedAt: new Date().toISOString(),
+    };
+  });
+
+export const applyCoachSystemActionAction = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator(
+    z.object({
+      conversationId: z.string().uuid(),
+      actionType: z.enum(["set_source", "set_unit", "create_opportunity", "create_task"]),
+      payload: z.record(z.any()),
+    }),
+  )
+  .handler(async ({ data, context }) => {
+    await assertConversationAccess(context.userId, data.conversationId);
+    const { userId } = context;
+
+    const { data: conv } = await supabaseAdmin
+      .from("conversations")
+      .select("id, unit_id, contacts(id, company_id, unit_id, name)")
+      .eq("id", data.conversationId)
+      .single();
+
+    if (!conv) throw new Error("Conversa não encontrada.");
+    const contact = (conv as any).contacts;
+    const companyId = contact?.company_id;
+    const contactId = contact?.id;
+
+    if (!companyId || !contactId) throw new Error("Contato ou empresa não identificados.");
+
+    const markCoachActionApplied = async (actionType: string) => {
+      try {
+        const { data: latest } = await supabaseAdmin
+          .from("sales_coach_analyses")
+          .select("id, structured_data")
+          .eq("conversation_id", data.conversationId)
+          .order("created_at", { ascending: false })
+          .limit(1)
+          .maybeSingle();
+
+        if (!latest?.id || !latest.structured_data) return;
+        const struct = latest.structured_data as any;
+        if (!Array.isArray(struct.system_actions)) return;
+
+        const updatedActions = struct.system_actions.map((act: any) =>
+          act.type === actionType ? { ...act, applied: true } : act,
+        );
+
+        await supabaseAdmin
+          .from("sales_coach_analyses")
+          .update({
+            structured_data: {
+              ...struct,
+              system_actions: updatedActions,
+            },
+          })
+          .eq("id", latest.id);
+      } catch (e) {
+        console.warn("[applyCoachSystemActionAction] Falha ao persistir status do checklist:", e);
+      }
+    };
+
+    if (data.actionType === "set_source") {
+      const source =
+        typeof data.payload.source === "string" ? data.payload.source.trim() : "";
+      if (!source) throw new Error("Origem não informada.");
+      const sourceDetails = data.payload.source_details || null;
+      const { error } = await supabaseAdmin
+        .from("contacts")
+        .update({ source, source_details: sourceDetails })
+        .eq("id", contactId);
+
+      if (error) throw new Error(`Erro ao definir origem: ${error.message}`);
+      await markCoachActionApplied("set_source");
+      return { success: true, message: `Origem "${source}" definida com sucesso!` };
+    }
+
+    const isValidUuid = (val: unknown): val is string =>
+      typeof val === "string" &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val.trim());
+
+    if (data.actionType === "set_unit") {
+      const rawUnitId = typeof data.payload.unit_id === "string" ? data.payload.unit_id.trim() : "";
+      const rawUnitName =
+        typeof data.payload.unit_name === "string" ? data.payload.unit_name.trim().toLowerCase() : "";
+
+      const { data: compUnits } = await supabaseAdmin
+        .from("units")
+        .select("id, name")
+        .eq("company_id", companyId)
+        .eq("active", true);
+
+      const unitsList = compUnits || [];
+      let resolvedUnit = isValidUuid(rawUnitId)
+        ? unitsList.find((u) => u.id === rawUnitId)
+        : undefined;
+
+      // Recupera caso a IA tenha truncado 1 caractere do UUID
+      if (!resolvedUnit && rawUnitId.length >= 8) {
+        const prefix = rawUnitId.slice(0, 8).toLowerCase();
+        resolvedUnit = unitsList.find((u) => u.id.toLowerCase().startsWith(prefix));
+      }
+      if (!resolvedUnit && rawUnitName) {
+        resolvedUnit = unitsList.find((u) => u.name.toLowerCase().includes(rawUnitName));
+      }
+
+      if (!resolvedUnit) {
+        throw new Error("Unidade não encontrada para esta empresa.");
+      }
+
+      const [cErr, convErr] = await Promise.all([
+        supabaseAdmin.from("contacts").update({ unit_id: resolvedUnit.id }).eq("id", contactId),
+        supabaseAdmin
+          .from("conversations")
+          .update({ unit_id: resolvedUnit.id })
+          .eq("id", data.conversationId),
+      ]);
+
+      if (cErr.error || convErr.error) {
+        throw new Error("Erro ao vincular unidade.");
+      }
+      await markCoachActionApplied("set_unit");
+      return { success: true, message: `Unidade "${resolvedUnit.name}" vinculada com sucesso!` };
+    }
+
+    if (data.actionType === "create_opportunity") {
+      const title = data.payload.title || "Oportunidade Live Coach";
+      const value = Number(data.payload.value) || 0;
+      const rawStageId =
+        typeof data.payload.stage_id === "string" ? data.payload.stage_id.trim() : "";
+
+      // Carrega as etapas reais dos pipelines da empresa para validar/recuperar o stage_id com segurança
+      const { data: pips } = await supabaseAdmin
+        .from("pipelines")
+        .select("id")
+        .eq("company_id", companyId)
+        .order("created_at", { ascending: true });
+
+      const pipeIds = (pips || []).map((p) => p.id);
+      let stagesList: Array<{ id: string; name: string }> = [];
+
+      if (pipeIds.length > 0) {
+        const { data: fetchedStages } = await supabaseAdmin
+          .from("pipeline_stages")
+          .select("id, name")
+          .in("pipeline_id", pipeIds)
+          .order("order", { ascending: true });
+        stagesList = fetchedStages || [];
+      }
+
+      let stageId: string | undefined;
+
+      if (isValidUuid(rawStageId)) {
+        stageId = stagesList.find((s) => s.id === rawStageId)?.id;
+      }
+
+      // Recupera caso a IA tenha corrompido/truncado 1 dígito do UUID (ex: 7f3 em vez de 87f3)
+      if (!stageId && rawStageId.length >= 8) {
+        const prefix = rawStageId.slice(0, 8).toLowerCase();
+        stageId = stagesList.find((s) => s.id.toLowerCase().startsWith(prefix))?.id;
+      }
+
+      // Fallback seguro: primeira etapa do funil da empresa
+      if (!stageId) {
+        stageId = stagesList[0]?.id;
+      }
+
+      if (!stageId) throw new Error("Nenhuma etapa de funil encontrada.");
+
+      const unitId = conv.unit_id || contact.unit_id || null;
+
+      const { data: opp, error } = await supabaseAdmin
+        .from("opportunities")
+        .insert({
+          company_id: companyId,
+          contact_id: contactId,
+          unit_id: unitId,
+          conversation_id: data.conversationId,
+          stage_id: stageId,
+          title,
+          value,
+          status: "open",
+        })
+        .select("id")
+        .single();
+
+      if (error) throw new Error(`Erro ao criar oportunidade: ${error.message}`);
+      await markCoachActionApplied("create_opportunity");
+      return { success: true, message: `Oportunidade "${title}" criada com sucesso!`, data: opp };
+    }
+
+    if (data.actionType === "create_task") {
+      const title = data.payload.title || "Follow-up Live Coach";
+      const description = data.payload.description || "Acompanhamento sugerido pelo Sales Coach.";
+      const parsedDate = data.payload.due_date ? new Date(data.payload.due_date) : null;
+      const dueDate =
+        parsedDate && !Number.isNaN(parsedDate.getTime())
+          ? parsedDate.toISOString()
+          : new Date(Date.now() + 24 * 3600 * 1000).toISOString();
+      const unitId = conv.unit_id || contact.unit_id || null;
+
+      const { data: task, error } = await supabaseAdmin
+        .from("tasks")
+        .insert({
+          company_id: companyId,
+          contact_id: contactId,
+          unit_id: unitId,
+          title,
+          description,
+          due_date: dueDate,
+          status: "pending",
+          priority: "medium",
+          task_type: "follow_up",
+          assigned_to: userId,
+        })
+        .select("id")
+        .single();
+
+      if (error) throw new Error(`Erro ao criar tarefa: ${error.message}`);
+      await markCoachActionApplied("create_task");
+      return { success: true, message: `Tarefa agendada com sucesso!`, data: task };
+    }
+
+    throw new Error("Tipo de ação desconhecido.");
   });
 
 // --- Shared Resolve Logic ---
