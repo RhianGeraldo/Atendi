@@ -315,7 +315,7 @@ export function LiveSalesCoachPanel({
   const errorMessage =
     (refreshMutation.error as any)?.message ||
     (error as any)?.message ||
-    "Ocorreu um erro ao carregar o Live Sales Coach.";
+    "Ocorreu um erro ao carregar a IA ao-vivo.";
 
   const handleRetry = async () => {
     const lowerErr = String(errorMessage).toLowerCase();

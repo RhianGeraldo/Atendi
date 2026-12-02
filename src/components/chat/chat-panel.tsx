@@ -2321,10 +2321,10 @@ export function ChatPanel({
                       window.dispatchEvent(new CustomEvent("open-live-sales"));
                     }}
                     className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold text-amber-600 dark:text-amber-400 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 transition-all cursor-pointer shadow-2xs hover:scale-[1.02]"
-                    title="Live Sales Coach (Abrir Co-piloto de Vendas)"
+                    title="IA ao-vivo (Abrir Co-piloto de Vendas)"
                   >
                     <Bot className="h-3.5 w-3.5 text-amber-500" />
-                    <span>Live Sales</span>
+                    <span>IA ao-vivo</span>
                     <span className="h-1.5 w-1.5 rounded-full bg-amber-500 animate-pulse" />
                   </button>
                 )}

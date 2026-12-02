@@ -3445,6 +3445,7 @@ export interface LiveSalesCoachData {
     needs_input?: boolean;
   }>;
   facts_memory: {
+    conversation_summary?: string | null;
     procedures_interested: string[];
     client_pain_points: string[];
     budget_or_price_mentioned?: string | null;
@@ -3599,6 +3600,169 @@ function syncChecklistWithDbState(params: {
   }
 
   return synced;
+}
+
+const PT_STOPWORDS = new Set([
+  "que",
+  "para",
+  "com",
+  "uma",
+  "por",
+  "mais",
+  "como",
+  "esta",
+  "esse",
+  "essa",
+  "isso",
+  "aqui",
+  "ola",
+  "bom",
+  "dia",
+  "tarde",
+  "noite",
+  "tudo",
+  "bem",
+  "quero",
+  "saber",
+  "sobre",
+  "gostaria",
+  "pode",
+  "voce",
+  "voces",
+  "tenho",
+  "estou",
+  "muito",
+  "obrigada",
+  "obrigado",
+  "favor",
+  "qual",
+  "quais",
+  "onde",
+  "quando",
+]);
+
+function extractSearchTokens(text: string): string[] {
+  if (!text) return [];
+  const normalized = text
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ");
+  const tokens = normalized
+    .split(/\s+/)
+    .filter((w) => w.length >= 3 && !PT_STOPWORDS.has(w));
+  return Array.from(new Set(tokens));
+}
+
+function normalizeForMatch(text: string): string {
+  return (text || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+}
+
+function buildFocusedPlaybookContext(
+  procedures: any[],
+  queryTokens: string[],
+  includePricingAndObjections: boolean,
+): string {
+  if (!procedures || procedures.length === 0) return "";
+
+  const scored = procedures.map((proc) => {
+    const titleNorm = normalizeForMatch(proc.title || "");
+    const keyPointsNorm = normalizeForMatch((proc.key_points || []).join(" "));
+    const audienceNorm = normalizeForMatch(proc.target_audience || "");
+    const contentNorm = normalizeForMatch(proc.content || "");
+
+    let score = 0;
+    for (const token of queryTokens) {
+      if (titleNorm.includes(token)) score += 5;
+      if (keyPointsNorm.includes(token) || audienceNorm.includes(token)) score += 3;
+      if (contentNorm.includes(token)) score += 1;
+    }
+
+    if (proc.category === "policy") score += 0.5;
+    if (
+      includePricingAndObjections &&
+      (proc.category === "pricing" || proc.category === "objection_script")
+    ) {
+      score += 2;
+    }
+
+    return { proc, score };
+  });
+
+  scored.sort((a, b) => b.score - a.score);
+  const topMatched = scored.filter((s) => s.score >= 1).slice(0, 5);
+
+  if (topMatched.length === 0) {
+    // Nenhum tema específico citado ainda: envia apenas o índice de títulos (economiza ~90% de tokens)
+    const titles = procedures
+      .slice(0, 12)
+      .map((p) => p.title)
+      .join(", ");
+    return `Temas disponíveis no Playbook da empresa: ${titles}.`;
+  }
+
+  return topMatched
+    .map(({ proc }) => {
+      const content = String(proc.content || "").trim();
+      const shortContent = content.length > 520 ? `${content.slice(0, 520)}...` : content;
+      const kp =
+        Array.isArray(proc.key_points) && proc.key_points.length > 0
+          ? ` | Pontos-chave: ${proc.key_points.slice(0, 4).join("; ")}`
+          : "";
+      return `• [${proc.category || "procedure"}] ${proc.title}: ${shortContent}${kp}`;
+    })
+    .join("\n");
+}
+
+function buildFocusedCatalogContext(
+  packages: any[],
+  queryTokens: string[],
+  showFullPricing: boolean,
+): string {
+  if (!packages || packages.length === 0) return "";
+
+  const scored = packages.map((pkg) => {
+    const nameNorm = normalizeForMatch(pkg.name || "");
+    const areasNorm = normalizeForMatch((pkg.areas || []).join(" "));
+    const catNorm = normalizeForMatch(pkg.category || "");
+    let score = 0;
+    for (const token of queryTokens) {
+      if (nameNorm.includes(token)) score += 5;
+      if (areasNorm.includes(token)) score += 4;
+      if (catNorm.includes(token)) score += 2;
+    }
+    if (pkg.strategic_role === "intermediate") score += 0.5;
+    return { pkg, score };
+  });
+
+  scored.sort((a, b) => b.score - a.score);
+
+  if (!showFullPricing) {
+    const names = scored
+      .slice(0, 8)
+      .map(({ pkg }) => pkg.name)
+      .join(", ");
+    return `Pacotes disponíveis (não cite preços ainda a menos que o cliente peça): ${names}.`;
+  }
+
+  return scored
+    .slice(0, 6)
+    .map(({ pkg }) => {
+      const parts = [`- ${pkg.name}`];
+      if (pkg.strategic_role) parts.push(`[${pkg.strategic_role}]`);
+      if (pkg.installment_text) parts.push(`Parcelado: ${pkg.installment_text}`);
+      else if (pkg.installment_value) {
+        parts.push(`Parcelado: 12x R$ ${Number(pkg.installment_value).toFixed(2)}`);
+      }
+      if (pkg.cash_price) parts.push(`À vista: R$ ${Number(pkg.cash_price).toFixed(2)}`);
+      if (pkg.bonus_gift) parts.push(`Bônus: ${pkg.bonus_gift}`);
+      if (pkg.sales_pitch) parts.push(`Dica: ${pkg.sales_pitch}`);
+      return parts.join(" | ");
+    })
+    .join("\n");
 }
 
 export const liveSalesCoachAction = createServerFn({ method: "POST" })
@@ -3821,7 +3985,7 @@ export const liveSalesCoachAction = createServerFn({ method: "POST" })
       .eq("company_id", companyId);
     const pipeIds = (compPipelines || []).map((p) => p.id);
 
-    const [unitsRes, stagesRes, existingOppsRes, packagesRes] = await Promise.all([
+    const [unitsRes, stagesRes, existingOppsRes, packagesRes, playbookProcsRes] = await Promise.all([
       supabaseAdmin
         .from("units")
         .select("id, name")
@@ -3845,12 +4009,18 @@ export const liveSalesCoachAction = createServerFn({ method: "POST" })
       supabaseAdmin
         .from("company_services_packages")
         .select(
-          "name, strategic_role, sessions_count, anchor_price, installment_text, installment_value, cash_price, bonus_gift, sales_pitch",
+          "name, category, areas, strategic_role, sessions_count, anchor_price, installment_text, installment_value, cash_price, bonus_gift, sales_pitch",
         )
         .eq("company_id", companyId)
         .eq("is_active", true)
         .order("order_index", { ascending: true })
-        .limit(15),
+        .limit(30),
+      supabaseAdmin
+        .from("sales_playbook_procedures")
+        .select("title, category, content, key_points, target_audience")
+        .eq("company_id", companyId)
+        .eq("is_active", true)
+        .order("created_at", { ascending: true }),
     ]);
 
     const companyUnits = unitsRes.data || [];
@@ -3860,34 +4030,16 @@ export const liveSalesCoachAction = createServerFn({ method: "POST" })
     }));
     const openOpp = (existingOppsRes as any).data?.[0];
     const activePackages = ((packagesRes as any).data || []) as any[];
+    const activePlaybookProcs = ((playbookProcsRes as any).data || []) as any[];
     const salesStrategy = ((company as any)?.custom_variables as any)?.sales_strategy || null;
 
-    const catalogSummary =
-      activePackages.length > 0
-        ? activePackages
-            .map((pkg) => {
-              const parts = [`- ${pkg.name}`];
-              if (pkg.strategic_role) parts.push(`[${pkg.strategic_role}]`);
-              if (pkg.installment_text) parts.push(`Parcelado: ${pkg.installment_text}`);
-              else if (pkg.installment_value) {
-                parts.push(`Parcelado: 12x R$ ${Number(pkg.installment_value).toFixed(2)}`);
-              }
-              if (pkg.cash_price) parts.push(`À vista: R$ ${Number(pkg.cash_price).toFixed(2)}`);
-              if (pkg.bonus_gift) parts.push(`Bônus: ${pkg.bonus_gift}`);
-              if (pkg.sales_pitch) parts.push(`Dica: ${pkg.sales_pitch}`);
-              return parts.join(" | ");
-            })
-            .join("\n")
-        : "";
-
-    // 6. Formatar o histórico recente de mensagens (somente conversa real cliente x vendedora)
+    // 6. Janela focada (últimas 10 mensagens reais) + detecção de intenção de compra/preço/objeção
     const contactMsgCount = messages.filter((m) => m.sender_type === "contact").length;
     const agentMsgCount = messages.filter((m) => m.sender_type === "agent").length;
 
-    const formattedHistory = messages
-      .slice()
-      .reverse()
-      .map((m) => {
+    const recentWindow = messages.slice(0, 10).reverse();
+    const formattedHistory = recentWindow
+      .map((m, idx) => {
         const role = m.sender_type === "contact" ? contactName : sellerFirstName;
         const text =
           m.media_type === "text"
@@ -3895,12 +4047,49 @@ export const liveSalesCoachAction = createServerFn({ method: "POST" })
             : m.transcription
               ? `[Áudio transcrito]: ${m.transcription}`
               : `[Mídia: ${m.media_type}]`;
-        return `${role}: ${text}`;
+        const isLast = idx === recentWindow.length - 1;
+        return isLast ? `>>> [ÚLTIMA MENSAGEM] ${role}: ${text}` : `${role}: ${text}`;
       })
       .join("\n");
 
-    const playbookSummary = await getCompanyPlaybookSummary(companyId);
     const prevMemory = (latestAnalysis?.structured_data as any)?.facts_memory;
+    const prevMemoryText = prevMemory
+      ? [
+          prevMemory.conversation_summary || "",
+          ...(prevMemory.procedures_interested || []),
+          ...(prevMemory.client_pain_points || []),
+          prevMemory.current_objection || "",
+        ].join(" ")
+      : "";
+
+    const clientMessagesText = recentWindow
+      .filter((m) => m.sender_type === "contact")
+      .map((m) => (m.media_type === "text" ? m.content || "" : m.transcription || ""))
+      .join(" ");
+
+    const clientWantsPriceOrBuy =
+      /valor|pre[çc]o|quanto|pacote|combo|pix|parcel|fechar|comprar|pagar|cart[ãa]o|boleto|promo[çc][ãa]o|desconto|or[çc]amento/i.test(
+        clientMessagesText,
+      );
+    const clientHasObjection =
+      /caro|pensar|marido|esposo|s[óo]cio|depois|sem dinheiro|apertad|outro lugar|concorrente|vou ver/i.test(
+        clientMessagesText,
+      );
+
+    // Mini-RAG seletivo: injeta apenas os itens relevantes do Playbook e Catálogo (60%-80% menos tokens!)
+    const queryTokens = extractSearchTokens(`${clientMessagesText} ${prevMemoryText}`);
+    const showFullPricing = clientWantsPriceOrBuy || clientHasObjection || agentMsgCount >= 2;
+
+    const playbookSummary = buildFocusedPlaybookContext(
+      activePlaybookProcs,
+      queryTokens,
+      showFullPricing,
+    );
+    const catalogSummary = buildFocusedCatalogContext(
+      activePackages,
+      queryTokens,
+      showFullPricing,
+    );
 
     // 7. Montar o System Prompt especializado do Live Sales Coach
     const customPrompt = aiSettings.sales_coach_prompt || "";
@@ -3947,6 +4136,9 @@ Seu papel diretivo:
 ${stageAndScoringGuardrail}
 
 === REGRAS DE ALTA CONVERSÃO NO WHATSAPP ===
+- CONDUÇÃO FLEXÍVEL (FOCO NA VENDA):
+  * LEAD FRIO/MORNO: conduza por partes — primeiro apresentação + nome, depois qualificação leve (ex: se já fez antes, qual região/necessidade), depois valor/diferenciais e só então pacotes/preços e fechamento.
+  * LEAD QUENTE (JÁ CHEGA QUERENDO COMPRAR/FECHAR): NÃO trave com burocracia! Se o cliente já pedir para fechar, perguntar Pix/parcelamento ou disser exatamente o pacote que quer, acolha, peça o nome de forma leve (se faltar) e conduza diretamente para a oferta/fechamento (Fast-Track) usando os valores reais do Catálogo!
 - COPY CURTA E HUMANA: A "suggested_speech" deve ter NO MÁXIMO 2 a 3 linhas curtas, linguagem natural de WhatsApp, fazendo APENAS 1 pergunta por vez e sempre terminando com um gancho de resposta (micro-compromisso). Nunca escreva textões ou e-mails.
 - OBJEÇÕES (MÉTODO AIP): Se o cliente levantar objeção ("tá caro", "vou pensar", "vou ver com meu marido/sócio"), aplique Acolher -> Isolar a dúvida -> Pivotar usando os argumentos do Playbook ou opções de parcelamento/downsell do Catálogo abaixo — nunca dê desconto seco.
 - SINAIS DE COMPRA: Detecte sinais claros de fechamento (perguntou sobre Pix, parcelamento, prazo, disponibilidade, comparou planos ou demonstrou urgência). Se detectar, marque "buying_signal.detected = true" e use Fechamento Alternativo ("A ou B", ex: "Prefere garantir pelo Pix ou parcelado no cartão?").
@@ -3967,7 +4159,7 @@ ${pipelineStages.map((s) => `- [ID: ${s.id}] ${s.name}`).join("\n") || "Nenhuma 
 
 ${catalogSummary ? `=== CATÁLOGO OFICIAL DE SERVIÇOS, PACOTES E PREÇOS ===\nUse EXATAMENTE estes nomes e valores oficiais (nunca invente preços):\n${catalogSummary}\n` : ""}
 
-${salesStrategy ? `=== ESTRATÉGIA COMERCIAL (UPSELL / DOWNSELL / ANCORAGEM) ===\n${JSON.stringify(salesStrategy)}\n` : ""}
+${showFullPricing && salesStrategy ? `=== ESTRATÉGIA COMERCIAL (UPSELL / DOWNSELL / ANCORAGEM) ===\n${JSON.stringify(salesStrategy)}\n` : ""}
 
 ${prevMemory ? `=== MEMÓRIA DE FATOS ANTERIORES DA CONVERSA ===\n${JSON.stringify(prevMemory, null, 2)}\n` : ""}
 
@@ -4017,6 +4209,7 @@ O JSON deve ter EXATAMENTE a seguinte estrutura:
     // { "type": "create_task", "label": "Agendar follow-up", "payload": { "title": "Acompanhar cliente", "due_date": "ISO string" } }
   ],
   "facts_memory": {
+    "conversation_summary": "Resumo progressivo ultra-curto (2 frases) de tudo que já aconteceu na conversa até aqui, acumulando fatos anteriores + mensagens novas.",
     "procedures_interested": ["Produtos, serviços ou ofertas de interesse mencionados"],
     "client_pain_points": ["Necessidades, dores ou desejos mencionados"],
     "budget_or_price_mentioned": "Valores ou 'Não mencionado'",

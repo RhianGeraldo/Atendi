@@ -72,8 +72,12 @@ export function ContactSidebar({ conv, onClose, onInsertMessage }: ContactSideba
   const [searchLabel, setSearchLabel] = useState("");
   const [labelPopoverOpen, setLabelPopoverOpen] = useState(false);
 
-  // Controle de visualização: Informações do Contato vs Live Sales Coach
-  const [sidebarView, setSidebarView] = useState<"contact" | "live_sales">("contact");
+  // Controle de visualização: IA ao-vivo aberta por padrão vs Informações do Contato
+  const [sidebarView, setSidebarView] = useState<"contact" | "live_sales">("live_sales");
+
+  useEffect(() => {
+    setSidebarView("live_sales");
+  }, [conv.id]);
 
   useEffect(() => {
     const handleOpenLiveSales = () => {
@@ -361,12 +365,26 @@ export function ContactSidebar({ conv, onClose, onInsertMessage }: ContactSideba
 
   return (
     <div className="flex h-full w-full min-w-0 flex-col bg-background/50 overflow-x-hidden">
-      {/* Topo Unificado: Seletor Informações vs Live Sales + Botão Fechar */}
+      {/* Topo Unificado: Seletor IA ao-vivo vs Informações + Botão Fechar */}
       <div className="h-12 px-2.5 border-b border-border flex items-center justify-between gap-2 shrink-0 bg-card/70">
         {isGroup ? (
           <h2 className="text-sm font-semibold text-foreground truncate pl-1.5">Dados do grupo</h2>
         ) : (
           <div className="flex-1 grid grid-cols-2 p-0.5 bg-muted/80 rounded-lg gap-1 text-xs">
+            <button
+              type="button"
+              onClick={() => setSidebarView("live_sales")}
+              className={cn(
+                "flex items-center justify-center gap-1.5 py-1.5 rounded-md font-medium transition-all cursor-pointer",
+                sidebarView === "live_sales"
+                  ? "bg-background text-amber-600 dark:text-amber-400 shadow-2xs font-semibold"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <Bot className="h-3.5 w-3.5 text-amber-500" />
+              <span>IA ao-vivo</span>
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+            </button>
             <button
               type="button"
               onClick={() => setSidebarView("contact")}
@@ -379,20 +397,6 @@ export function ContactSidebar({ conv, onClose, onInsertMessage }: ContactSideba
             >
               <User className="h-3.5 w-3.5" />
               <span>Informações</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setSidebarView("live_sales")}
-              className={cn(
-                "flex items-center justify-center gap-1.5 py-1.5 rounded-md font-medium transition-all cursor-pointer",
-                sidebarView === "live_sales"
-                  ? "bg-background text-amber-600 dark:text-amber-400 shadow-2xs font-semibold"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              <Bot className="h-3.5 w-3.5 text-amber-500" />
-              <span>Live Sales</span>
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
             </button>
           </div>
         )}

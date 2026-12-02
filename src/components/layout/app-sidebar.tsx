@@ -71,7 +71,22 @@ interface Props {
 export function AppSidebar({ collapsed, onToggle, mobileOpen, onMobileClose }: Props) {
   const { profile, signOut } = useAuth();
   const [passwordOpen, setPasswordOpen] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const [dropdownOpen, setDropdownOpen] = useState(false);
   const pathname = useRouterState({ select: (s) => s.location.pathname });
+
+  useEffect(() => {
+    setDropdownOpen(false);
+    setHovered(false);
+  }, [pathname]);
+
+  const handleDropdownOpenChange = (open: boolean) => {
+    setDropdownOpen(open);
+  };
+
+  // No modo recolhido (hover), expande ao passar o mouse ou enquanto algum dropdown estiver aberto
+  const isHoverExpanded = collapsed && (hovered || dropdownOpen);
+  const isCollapsed = collapsed && !isHoverExpanded && !mobileOpen;
   const isSuperAdmin = profile?.role === 'super_admin';
   const { activeCompanyId: selectedCompanyId, setActiveCompanyId } = useActiveCompany();
   const effectiveCompanyId = isSuperAdmin ? selectedCompanyId : profile?.company_id;
@@ -158,23 +173,42 @@ export function AppSidebar({ collapsed, onToggle, mobileOpen, onMobileClose }: P
   return (
     <>
       {mobileOpen && (
-        <div 
+        <div
           className="fixed inset-0 z-40 bg-background/80 backdrop-blur-sm md:hidden"
           onClick={onMobileClose}
         />
       )}
-      <aside
+
+      {/* Espaçador fixo no desktop para o conteúdo nunca "sambar" quando o menu abre no hover */}
+      <div
         className={cn(
-          "fixed inset-y-0 left-0 z-50 flex flex-col bg-sidebar text-sidebar-foreground transition-all duration-300 ease-in-out md:relative md:translate-x-0",
-          collapsed ? "md:w-[64px]" : "md:w-[240px]",
+          "hidden md:block shrink-0 transition-[width] duration-200 ease-in-out",
+          collapsed ? "w-[64px]" : "w-[240px]",
+        )}
+      />
+
+      <aside
+        onMouseEnter={() => {
+          if (collapsed) setHovered(true);
+        }}
+        onMouseLeave={() => {
+          setHovered(false);
+        }}
+        className={cn(
+          "fixed inset-y-0 left-0 z-50 flex flex-col bg-sidebar text-sidebar-foreground border-r border-sidebar-border transition-all duration-200 ease-in-out md:translate-x-0",
+          isCollapsed ? "md:w-[64px]" : "md:w-[240px]",
+          isHoverExpanded && "md:shadow-2xl",
           mobileOpen ? "translate-x-0 w-[240px]" : "-translate-x-full w-[240px]",
         )}
       >
-        {/* Collapse toggle button on border (desktop) */}
+        {/* Botão para fixar aberto ou voltar ao modo hover (desktop) */}
         <button
-          onClick={onToggle}
-          className="hidden md:flex absolute -right-3 top-5 z-20 h-6 w-6 items-center justify-center rounded-full bg-primary text-primary-foreground border-2 border-background shadow-md transition-all hover:bg-primary/90 hover:scale-110 focus:outline-none"
-          title={collapsed ? "Expandir menu" : "Recolher menu"}
+          onClick={() => {
+            onToggle();
+            if (!collapsed) setHovered(false);
+          }}
+          className="hidden md:flex absolute -right-3 top-5 z-20 h-6 w-6 items-center justify-center rounded-full bg-primary text-primary-foreground border-2 border-background shadow-md transition-all hover:bg-primary/90 hover:scale-110 focus:outline-none cursor-pointer"
+          title={collapsed ? "Fixar menu aberto" : "Ativar modo flutuante (hover)"}
         >
           {collapsed ? <ChevronRight className="h-3.5 w-3.5" /> : <ChevronLeft className="h-3.5 w-3.5" />}
         </button>
@@ -182,17 +216,17 @@ export function AppSidebar({ collapsed, onToggle, mobileOpen, onMobileClose }: P
       {/* Brand */}
       <div
         className={cn(
-          "flex h-16 items-center gap-3 border-b border-sidebar-border px-4",
-          collapsed && "justify-center px-0",
+          "flex h-16 items-center gap-3 border-b border-sidebar-border px-4 shrink-0",
+          isCollapsed && "justify-center px-0",
         )}
       >
         <div className={cn(
           "grid shrink-0 place-items-center rounded-lg bg-primary text-primary-foreground transition-all",
-          collapsed ? "h-8 w-8" : "h-9 w-9"
+          isCollapsed ? "h-8 w-8" : "h-9 w-9"
         )}>
-          <MessageSquare className={cn("transition-all", collapsed ? "h-4 w-4" : "h-5 w-5")} />
+          <MessageSquare className={cn("transition-all", isCollapsed ? "h-4 w-4" : "h-5 w-5")} />
         </div>
-        {!collapsed && (
+        {!isCollapsed && (
           <div className="min-w-0">
             <div className="truncate text-sm font-semibold">AtendiAI</div>
             <div className="truncate text-xs text-sidebar-foreground/60">
@@ -203,10 +237,10 @@ export function AppSidebar({ collapsed, onToggle, mobileOpen, onMobileClose }: P
       </div>
 
       {/* Super Admin: Company selector */}
-      {!collapsed && isSuperAdmin && (
-        <div className="px-3 pt-4">
+      {!isCollapsed && isSuperAdmin && (
+        <div className="px-3 pt-4 shrink-0">
           <p className="text-[10px] font-semibold uppercase tracking-widest text-sidebar-foreground/40 mb-1.5 px-1">Empresa</p>
-          <DropdownMenu>
+          <DropdownMenu onOpenChange={handleDropdownOpenChange}>
             <DropdownMenuTrigger asChild>
               <button className="flex w-full items-center justify-between gap-2 rounded-md border border-violet-500/30 bg-violet-500/10 px-3 py-2 text-left text-sm transition-colors hover:bg-violet-500/20">
                 <div className="flex items-center gap-2 overflow-hidden">
@@ -237,10 +271,10 @@ export function AppSidebar({ collapsed, onToggle, mobileOpen, onMobileClose }: P
       )}
 
       {/* Unit selector — para todos os usuários */}
-      {!collapsed && effectiveCompanyId && (
-        <div className="px-3 pt-2">
+      {!isCollapsed && effectiveCompanyId && (
+        <div className="px-3 pt-2 shrink-0">
           {isSuperAdmin && <p className="text-[10px] font-semibold uppercase tracking-widest text-sidebar-foreground/40 mb-1.5 px-1">Unidade</p>}
-          <DropdownMenu>
+          <DropdownMenu onOpenChange={handleDropdownOpenChange}>
             <DropdownMenuTrigger asChild>
               <button className="flex w-full items-center justify-between gap-2 rounded-md border border-sidebar-border bg-sidebar-accent/40 px-3 py-2 text-left text-sm transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground">
                 <div className="flex items-center gap-2 overflow-hidden">
@@ -288,9 +322,9 @@ export function AppSidebar({ collapsed, onToggle, mobileOpen, onMobileClose }: P
       )}
 
       {/* Fallback: unit selector sem empresa selecionada (usuários normais sem company_id) */}
-      {!collapsed && !isSuperAdmin && !effectiveCompanyId && (
-        <div className="px-3 pt-4">
-          <DropdownMenu>
+      {!isCollapsed && !isSuperAdmin && !effectiveCompanyId && (
+        <div className="px-3 pt-4 shrink-0">
+          <DropdownMenu onOpenChange={handleDropdownOpenChange}>
             <DropdownMenuTrigger asChild>
               <button className="flex w-full items-center justify-between gap-2 rounded-md border border-sidebar-border bg-sidebar-accent/40 px-3 py-2 text-left text-sm transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground">
                 <div className="flex items-center gap-2 overflow-hidden">
@@ -308,7 +342,7 @@ export function AppSidebar({ collapsed, onToggle, mobileOpen, onMobileClose }: P
       )}
 
       {/* Nav */}
-      <nav className="mt-4 flex-1 space-y-0.5 px-2">
+      <nav className="mt-4 flex-1 space-y-0.5 px-2 overflow-y-auto overflow-x-hidden">
         {items.filter(item => {
           if (item.superAdminOnly) return profile?.role === 'super_admin';
           if (item.globalOnly) return !selectedUnitId && canAccessMenu(item.key, profile);
@@ -320,29 +354,32 @@ export function AppSidebar({ collapsed, onToggle, mobileOpen, onMobileClose }: P
             <Link
               key={item.to}
               to={item.to}
-              onClick={() => onMobileClose && onMobileClose()}
+              onClick={() => {
+                if (onMobileClose) onMobileClose();
+                setHovered(false);
+              }}
               className={cn(
                 "group flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors",
                 active
                   ? "bg-primary text-primary-foreground"
                   : "text-sidebar-foreground/80 hover:bg-sidebar-accent hover:text-sidebar-foreground",
-                collapsed && "justify-center px-0",
+                isCollapsed && "justify-center px-0",
               )}
-              title={collapsed ? item.label : undefined}
+              title={isCollapsed ? item.label : undefined}
             >
               <Icon className="h-[18px] w-[18px] shrink-0" />
-              {!collapsed && <span className="truncate">{item.label}</span>}
+              {!isCollapsed && <span className="truncate">{item.label}</span>}
             </Link>
           );
         })}
       </nav>
 
       {/* User */}
-      <div className="border-t border-sidebar-border p-3">
+      <div className="border-t border-sidebar-border p-3 shrink-0">
         <div
           className={cn(
             "flex items-center gap-3",
-            collapsed && "justify-center",
+            isCollapsed && "flex-col justify-center gap-2",
           )}
         >
           <div className="relative">
@@ -353,7 +390,7 @@ export function AppSidebar({ collapsed, onToggle, mobileOpen, onMobileClose }: P
             </Avatar>
             <span className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-sidebar bg-success" />
           </div>
-          {!collapsed && (
+          {!isCollapsed && (
             <div className="min-w-0 flex-1">
               <div className="truncate text-sm font-medium">{profile?.name ?? "—"}</div>
               {departmentName ? (
@@ -367,7 +404,7 @@ export function AppSidebar({ collapsed, onToggle, mobileOpen, onMobileClose }: P
               ) : null}
             </div>
           )}
-          {!collapsed && (
+          {!isCollapsed && (
             <button
               onClick={() => setPasswordOpen(true)}
               className="rounded p-1 text-sidebar-foreground/60 hover:bg-sidebar-accent hover:text-sidebar-foreground cursor-pointer transition-colors"
@@ -376,23 +413,13 @@ export function AppSidebar({ collapsed, onToggle, mobileOpen, onMobileClose }: P
               <KeyRound className="h-4 w-4" />
             </button>
           )}
-          {!collapsed ? (
-            <button
-              onClick={() => signOut()}
-              className="rounded p-1 text-sidebar-foreground/60 hover:bg-sidebar-accent hover:text-sidebar-foreground cursor-pointer transition-colors"
-              title="Sair"
-            >
-              <LogOut className="h-4 w-4" />
-            </button>
-          ) : (
-            <button
-              onClick={() => signOut()}
-              className="rounded p-1 text-sidebar-foreground/60 hover:bg-sidebar-accent hover:text-sidebar-foreground cursor-pointer transition-colors"
-              title="Sair"
-            >
-              <LogOut className="h-4 w-4" />
-            </button>
-          )}
+          <button
+            onClick={() => signOut()}
+            className="rounded p-1 text-sidebar-foreground/60 hover:bg-sidebar-accent hover:text-sidebar-foreground cursor-pointer transition-colors"
+            title="Sair"
+          >
+            <LogOut className="h-4 w-4" />
+          </button>
         </div>
       </div>
       </aside>
