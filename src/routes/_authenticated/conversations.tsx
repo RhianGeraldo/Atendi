@@ -370,11 +370,6 @@ function ConversationsPage() {
 
         if (instanceFilter && instanceFilter !== "all") {
           query = query.eq("whatsapp_instance_id", instanceFilter);
-        } else if (!isAdmin && instances && instances.length > 0) {
-          const allowedIds = instances.map((inst: any) => inst.id);
-          query = query.in("whatsapp_instance_id", allowedIds);
-        } else if (!isAdmin && instances && instances.length === 0) {
-          query = query.eq("whatsapp_instance_id", "00000000-0000-0000-0000-000000000000");
         }
 
         if (departmentFilter && departmentFilter !== "all") {
@@ -755,11 +750,6 @@ function ConversationsPage() {
 
         if (instanceFilter && instanceFilter !== "all") {
           query = query.eq("whatsapp_instance_id", instanceFilter);
-        } else if (!isAdmin && instances && instances.length > 0) {
-          const allowedIds = instances.map((inst: any) => inst.id);
-          query = query.in("whatsapp_instance_id", allowedIds);
-        } else if (!isAdmin && instances && instances.length === 0) {
-          query = query.eq("whatsapp_instance_id", "00000000-0000-0000-0000-000000000000");
         }
 
         if (departmentFilter && departmentFilter !== "all") {
@@ -812,13 +802,6 @@ function ConversationsPage() {
             c.whatsapp_instance_id !== instanceFilter
           ) {
             return;
-          }
-
-          if (!isAdmin && instances) {
-            const allowedIds = instances.map((inst: any) => inst.id);
-            if (c.whatsapp_instance_id && !allowedIds.includes(c.whatsapp_instance_id)) {
-              return;
-            }
           }
 
           const isGroup = isGroupConversation(c);
@@ -944,13 +927,6 @@ function ConversationsPage() {
 
       // 8. Permissões de não-admin
       if (!isAdmin && profile) {
-        if (instances && instances.length > 0) {
-          const allowedIds = instances.map((i: any) => i.id);
-          if (conv.whatsapp_instance_id && !allowedIds.includes(conv.whatsapp_instance_id)) {
-            return false;
-          }
-        }
-
         const isManager = profile.role === "manager";
         const userDeptId = profile.department_id;
         const isAssignedToMe = conv.assigned_agent_id === profile.id;
@@ -1127,17 +1103,6 @@ function ConversationsPage() {
         // Permissão por unidade / Rede
         if (!canAccessConvScope((data as any).unit_id)) {
           return null;
-        }
-
-        // Permissão por instância
-        if (!isAdmin && instances) {
-          const allowedIds = instances.map((inst: any) => inst.id);
-          if (
-            (data as any).whatsapp_instance_id &&
-            !allowedIds.includes((data as any).whatsapp_instance_id)
-          ) {
-            return null;
-          }
         }
 
         // Permissão por departamento e atribuição
@@ -1658,13 +1623,6 @@ function ConversationsPage() {
     }
 
     if (!isAdmin) {
-      if (instances) {
-        const allowedIds = instances.map((inst: any) => inst.id);
-        list = list.filter(
-          (c) => !c.whatsapp_instance_id || allowedIds.includes(c.whatsapp_instance_id),
-        );
-      }
-
       const userDeptId = profile?.department_id;
       const isManager = profile?.role === "manager";
 
