@@ -4,6 +4,7 @@ import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { createMcpApiKey } from "../mcp/auth";
+import { allToolsList } from "../mcp/registry";
 
 // Quem chama precisa ser da empresa (ou super admin); adminOnly exige admin da empresa.
 async function assertCompanyAccess(userId: string, companyId: string, adminOnly = false) {
@@ -46,7 +47,7 @@ export const listMcpKeysAction = createServerFn({ method: "POST" })
 
     if (error) {
       console.error("[listMcpKeysAction] Erro ao buscar chaves:", error);
-      return { keys: [] };
+      return { keys: [], totalTools: allToolsList.length };
     }
 
     const actsAsIds = (rows || [])
@@ -77,7 +78,7 @@ export const listMcpKeysAction = createServerFn({ method: "POST" })
       };
     });
 
-    return { keys };
+    return { keys, totalTools: allToolsList.length };
   });
 
 // 2. Criar nova chave MCP (retorna o token bruto UMA única vez)

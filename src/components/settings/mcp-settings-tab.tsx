@@ -108,15 +108,20 @@ export function McpSettingsTab({ companyId }: McpSettingsTabProps) {
     },
   });
 
-  // 2. Buscar chaves MCP ativas
-  const { data: keysData, isLoading } = useQuery({
+  // 2. Buscar chaves MCP ativas e total de ferramentas registradas
+  const { data: mcpQueryData, isLoading } = useQuery({
     queryKey: ["mcp-api-keys", companyId],
     enabled: !!companyId,
     queryFn: async () => {
       const res = await listMcpKeysAction({ data: { companyId } });
-      return res.keys || [];
+      return {
+        keys: res.keys || [],
+        totalTools: res.totalTools ?? 0,
+      };
     },
   });
+  const keysData = mcpQueryData?.keys;
+  const totalTools = mcpQueryData?.totalTools ?? 0;
 
   // 3. Mutation: Criar Chave
   const createMutation = useMutation({
@@ -722,7 +727,9 @@ export function McpSettingsTab({ companyId }: McpSettingsTabProps) {
         <CardHeader className="pb-3">
           <CardTitle className="text-sm font-semibold flex items-center gap-2">
             <Sparkles className="h-4 w-4 text-amber-500" />
-            48 Ferramentas Nativas Disponíveis no Servidor MCP
+            {totalTools > 0
+              ? `${totalTools} Ferramentas Nativas Disponíveis no Servidor MCP`
+              : "Ferramentas Nativas Disponíveis no Servidor MCP"}
           </CardTitle>
           <CardDescription className="text-xs">
             Qualquer agente de IA ou cliente conectado tem acesso às seguintes funções do CRM em
@@ -767,7 +774,8 @@ export function McpSettingsTab({ companyId }: McpSettingsTabProps) {
               </span>
               <p className="text-muted-foreground text-[11px]">
                 listar_mensagens_rapidas, consultar_mensagem_rapida (renderização dinâmica de
-                variáveis), criar_mensagem_rapida
+                variáveis), criar_mensagem_rapida, atualizar_mensagem_rapida,
+                excluir_mensagem_rapida
               </p>
             </div>
             <div className="p-2.5 rounded-lg border border-border/70 bg-muted/20 space-y-1">
