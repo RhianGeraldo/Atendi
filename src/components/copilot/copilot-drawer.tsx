@@ -348,8 +348,16 @@ export function CopilotFloatingChat() {
       };
 
       setMessages((prev) => [...prev, assistantMsg]);
-      // Atualiza automaticamente a tela atual se o Copilot executou ações com sucesso
-      if (Array.isArray(res.executedActions) && res.executedActions.some((a: any) => a.success)) {
+      // Atualiza automaticamente a tela atual apenas se o Copilot executou alguma ação de escrita com sucesso
+      const hasWriteAction =
+        Array.isArray(res.executedActions) &&
+        res.executedActions.some(
+          (a: any) =>
+            a.success &&
+            typeof a.tool === "string" &&
+            !/^(consultar|buscar|listar|obter|resumo|minha_agenda)_/.test(a.tool),
+        );
+      if (hasWriteAction) {
         queryClient.invalidateQueries();
       }
       return res;

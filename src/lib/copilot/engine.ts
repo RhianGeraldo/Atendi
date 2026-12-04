@@ -334,7 +334,7 @@ ${
                 dica:
                   found.length > 0
                     ? "Chame 'executar_ferramenta' passando { nome, parametros }."
-                    : "Nenhuma ferramenta encontrada com esse termo. Tente usar o nome de uma categoria: conversas, contatos, crm, tarefas, mensagens_rapidas, relatorios, ligacoes, configuracoes.",
+                    : "Nenhuma ferramenta operacional encontrada com esse termo. Para conhecimento/ajuda use as ferramentas diretas (consultar_base_empresa, buscar_servicos_catalogo, consultar_playbook, consultar_ajuda_sistema) ou busque por categoria: conversas, contatos, crm, tarefas, mensagens_rapidas, relatorios, ligacoes, configuracoes.",
               }),
             });
           } else if (actionName === "executar_ferramenta") {
