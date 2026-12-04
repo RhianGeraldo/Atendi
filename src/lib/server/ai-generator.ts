@@ -461,9 +461,10 @@ export async function resolveAiAgentForConversation({
       .limit(1);
 
     if (instanceAgents && instanceAgents.length > 0) {
+      const instanceAgent = instanceAgents[0];
       return {
-        agent: instanceAgents[0],
-        aiActive: true, // Se há um agente dedicado para este canal, ele deve atender ativamente!
+        agent: instanceAgent,
+        aiActive: Boolean(instanceAgent.active_by_default),
       };
     }
   }
@@ -484,7 +485,7 @@ export async function resolveAiAgentForConversation({
       const unitAgent = unitAgents[0];
       return {
         agent: unitAgent,
-        aiActive: unitAgent.active_by_default ?? true,
+        aiActive: Boolean(unitAgent.active_by_default),
       };
     }
   }

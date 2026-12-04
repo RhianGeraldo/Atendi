@@ -508,12 +508,29 @@ export const aiAgentsTools: McpToolDefinition[] = [
       if (args.agente_principal !== undefined) {
         updates.is_main_agent = Boolean(args.agente_principal);
         if (updates.is_main_agent) {
-          // Desativa flag de outros agentes para não conflitar
-          await supabaseAdmin
+          // Desativa flag apenas de outros agentes da mesma instância (ou globais se sem instância)
+          const targetInstanceId =
+            args.instancia_id !== undefined
+              ? args.instancia_id === "all" ||
+                args.instancia_id === "nenhum" ||
+                args.instancia_id === "none" ||
+                !args.instancia_id
+                ? null
+                : args.instancia_id
+              : existing.instance_id;
+
+          let resetMainQuery = supabaseAdmin
             .from("ai_agents")
             .update({ is_main_agent: false })
             .eq("company_id", context.companyId)
             .neq("id", existing.id);
+
+          if (targetInstanceId) {
+            resetMainQuery = resetMainQuery.eq("instance_id", targetInstanceId);
+          } else {
+            resetMainQuery = resetMainQuery.is("instance_id", null);
+          }
+          await resetMainQuery;
         }
       }
 
@@ -816,11 +833,26 @@ export const aiAgentsTools: McpToolDefinition[] = [
     },
     handler: async (args: any, context: McpContext) => {
       const isMain = Boolean(args.agente_principal);
+      const resolvedInstanceId =
+        args.instancia_id === "all" ||
+        args.instancia_id === "nenhum" ||
+        args.instancia_id === "none" ||
+        !args.instancia_id
+          ? null
+          : args.instancia_id;
+
       if (isMain) {
-        await supabaseAdmin
+        let resetMainQuery = supabaseAdmin
           .from("ai_agents")
           .update({ is_main_agent: false })
           .eq("company_id", context.companyId);
+
+        if (resolvedInstanceId) {
+          resetMainQuery = resetMainQuery.eq("instance_id", resolvedInstanceId);
+        } else {
+          resetMainQuery = resetMainQuery.is("instance_id", null);
+        }
+        await resetMainQuery;
       }
 
       const payload = {

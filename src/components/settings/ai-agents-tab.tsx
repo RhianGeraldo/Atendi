@@ -445,11 +445,18 @@ export function AiAgentsTab() {
       };
 
       if (isMainAgent) {
-        await supabase
+        let resetMainQuery = supabase
           .from("ai_agents")
           .update({ is_main_agent: false })
           .eq("company_id", activeCompanyId!)
           .neq("id", editingId || "00000000-0000-0000-0000-000000000000");
+
+        if (payload.instance_id) {
+          resetMainQuery = resetMainQuery.eq("instance_id", payload.instance_id);
+        } else {
+          resetMainQuery = resetMainQuery.is("instance_id", null);
+        }
+        await resetMainQuery;
       }
 
       if (editingId) {
