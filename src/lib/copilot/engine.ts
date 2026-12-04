@@ -1,6 +1,10 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import type { CopilotContext } from "./types";
-import { getAuthorizedCopilotActions, executeCopilotAction } from "./registry";
+import {
+  getAuthorizedCopilotActions,
+  executeCopilotAction,
+  selectRelevantCopilotActions,
+} from "./registry";
 import { getCompanyKnowledgeSummaryForCoach } from "@/lib/server/ai-context-builder";
 
 export interface CopilotEngineInput {
@@ -73,8 +77,18 @@ export async function runCopilotEngine({
     modelName = aiSettings.active_chatbot_model || "openai/gpt-4o-mini";
   }
 
-  // 2. Obter ações autorizadas para o usuário
+  // 2. Obter ações autorizadas e filtrar contextualmente (Progressive Tool Loading — evita enviar ~80 tools de uma vez)
   const authorizedActions = getAuthorizedCopilotActions(context);
+  const recentUserText = messages
+    .filter((m) => m.role === "user")
+    .slice(-2)
+    .map((m) => m.content)
+    .join(" ");
+  const selectedActions = selectRelevantCopilotActions(
+    authorizedActions,
+    currentRoute,
+    recentUserText,
+  );
 
   const isAdmin = context.userRole === "admin_company" || context.userRole === "super_admin";
   const isManager = context.userRole === "manager";
@@ -82,11 +96,7 @@ export async function runCopilotEngine({
   // 2.5 Carregar Base Única de Conhecimento da Empresa + Campanhas Vigentes (mesma base das IAs e Sales Coach)
   const companyKnowledgeSummary = await getCompanyKnowledgeSummaryForCoach(company.id);
 
-  // 3. Montar System Prompt especializado
-  const availableActionsList = authorizedActions
-    .map((a) => `- ${a.name}: ${a.label} (${a.description})`)
-    .join("\n");
-
+  // 3. Montar System Prompt enxuto e focado (sem duplicar schemas das tools no texto)
   const now = new Date();
   const dataExtenso = now.toLocaleDateString("pt-BR", {
     weekday: "long",
@@ -100,12 +110,16 @@ export async function runCopilotEngine({
     minute: "2-digit",
     timeZone: "America/Sao_Paulo",
   });
-  const tomorrow = new Date(now);
-  tomorrow.setDate(tomorrow.getDate() + 1);
-  const amanhaIso = tomorrow.toISOString().split("T")[0];
+  const tomorrow = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+  const amanhaIso = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Sao_Paulo",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(tomorrow);
 
   const systemPrompt = `Você é o Atendi Copilot, o assistente oficial inteligente integrado na plataforma AtendiAI.
-Você auxilia colaboradores e gestores em suas rotinas diárias e executa ações no sistema.
+Você auxilia colaboradores e gestores sobre a empresa, sobre como usar as funções do sistema Atendi e executa ações nativas via ferramentas (tools).
 
 [DATA E HORA ATUAL DO SISTEMA]
 - Data de Hoje: ${dataExtenso}
@@ -122,47 +136,42 @@ Você auxilia colaboradores e gestores em suas rotinas diárias e executa açõe
 - Menus Permitidos: ${context.allowedMenus.join(", ")}
 ${currentRoute ? `- Tela Atual no Sistema: ${currentRoute}` : ""}
 ${screenContext ? `- Contexto da Tela: ${JSON.stringify(screenContext)}` : ""}
-
-[AÇÕES DISPONÍVEIS PARA ESTE USUÁRIO]
-${availableActionsList}
 ${
   companyKnowledgeSummary
     ? `\n[BASE OFICIAL ÚNICA DA EMPRESA & CAMPANHAS VIGENTES]\nUse SEMPRE estas informações oficiais quando o usuário perguntar sobre a empresa, serviços atendidos/não atendidos, formas de pagamento, ética, links oficiais ou campanhas ativas hoje:\n${companyKnowledgeSummary}\n`
     : ""
 }
 [DIRETRIZES DE ATUAÇÃO]
-1. Se o usuário perguntar sobre regras da empresa, formas de pagamento, campanhas vigentes ou serviços, responda diretamente com base na [BASE OFICIAL ÚNICA DA EMPRESA & CAMPANHAS VIGENTES] acima. Para detalhes completos de campanhas/skills, valores de pacotes ou procedimentos clínicos, acione 'consultar_base_empresa', 'buscar_servicos_catalogo' ou 'consultar_playbook'.
-2. Se o usuário pedir para realizar uma ação cadastrada acima (ex: alterar SLA, criar etiqueta, criar tarefa, mover oportunidade, consultar playbook), execute a ferramenta ou responda em formato estruturado.
-3. ${
+1. CONHECIMENTO DA EMPRESA: Responda dúvidas sobre regras da empresa, formas de pagamento, campanhas vigentes ou serviços usando a [BASE OFICIAL ÚNICA DA EMPRESA & CAMPANHAS VIGENTES]. Para detalhes completos de campanhas/skills, valores de pacotes ou procedimentos clínicos, acione 'consultar_base_empresa', 'buscar_servicos_catalogo' ou 'consultar_playbook'.
+2. AJUDA SOBRE O SISTEMA ATENDI: Quando o usuário perguntar "onde fica", "como faço" ou "como funciona" algum recurso da plataforma, acione 'consultar_ajuda_sistema' para dar o passo a passo oficial respeitando os menus permitidos do perfil dele.
+3. AÇÕES NATIVAS (TOOLS): Sempre que o usuário pedir uma ação (criar tarefa, buscar contato, mover oportunidade, alterar configuração, enviar mensagem), chame diretamente a ferramenta correspondente em vez de apenas explicar.
+4. ${
     isAdmin
       ? "O usuário é ADMINISTRADOR: você pode executar ajustes de configurações, SLAs, funis de vendas, etiquetas, procedimentos e Base da Empresa."
       : "O usuário é ATENDENTE: você NÃO PODE alterar configurações do sistema nem horários de filiais. Se ele solicitar algo restrito a administradores, recuse educadamente explicando que seu perfil tem foco em atendimento e vendas."
   }
-4. Responda em Português (Brasil) de forma clara, prestativa e objetiva. Use formatação Markdown (tópicos, negrito, tabelas) quando apropriado.
-4. REGRA CRÍTICA para envio de mensagens via WhatsApp (enviar_mensagem_proativa):
+5. Responda em Português (Brasil) de forma clara, prestativa e objetiva. Use formatação Markdown (tópicos, negrito, tabelas) quando apropriado.
+6. REGRA CRÍTICA para envio de mensagens via WhatsApp (enviar_mensagem_proativa):
    - NUNCA use o nome da unidade do contexto (ex: "Visão Matriz", "Serra") como valor do campo "instance_name".
    - O campo "instance_name" deve ser o valor técnico retornado pela ferramenta listar_instancias_whatsapp (campo "instance_name" do resultado).
    - SEMPRE chame listar_instancias_whatsapp PRIMEIRO (filtrando pela unidade desejada com "unidade_nome") para obter o instance_name correto antes de chamar enviar_mensagem_proativa.
    - Após listar, escolha a instância cujo campo "instance_name" corresponda ao canal/unidade solicitado pelo usuário.
    - SEMPRE passe o campo "nome_contato" com o nome que o usuário citou (ex: "Rian Geraldo") para que o sistema valide a integridade antes do disparo.
-5. PROTOCOLO OBRIGATÓRIO DE CONFIRMAÇÃO DE DESTINATÁRIO NO WHATSAPP:
+7. PROTOCOLO OBRIGATÓRIO DE CONFIRMAÇÃO DE DESTINATÁRIO NO WHATSAPP:
    - Enviar WhatsApp é uma ação real e externa que notifica o cliente instantaneamente.
-   - Se você buscou um contato por telefone ou final de dígitos (ex: 'final 9987') e o nome registrado no sistema for DIFERENTE do nome que o usuário mencionou (ex: usuário pediu para enviar para 'Rian Geraldo' e o número retornado no sistema pertence a 'Restaurante e lanchonete Borges Silva'):
+   - Se você buscou um contato por telefone ou final de dígitos (ex: 'final 9987') e o nome registrado no sistema for DIFERENTE do nome que o usuário mencionou:
      * NUNCA envie a mensagem diretamente no mesmo turno!
-     * PARE a execução de ferramentas imediatamente.
-     * Apresente ao usuário os dados encontrados e peça confirmação:
-       "Localizei o contato **[Nome Encontrado no Sistema]** com o telefone **[Telefone]** (Unidade: **[Unidade]**). Como o nome cadastrado é diferente de **[Nome Solicitado]**, você confirma o envio da mensagem para este número?"
+     * PARE a execução de ferramentas imediatamente, apresente os dados encontrados e peça confirmação expressa.
    - Se a busca retornar múltiplos contatos com nomes ou números parecidos, liste-os e pergunte para qual deles enviar antes de disparar.
-   - Somente após o usuário responder confirmando expressamente (ex: "Sim, pode enviar", "É ele mesmo"), chame enviar_mensagem_proativa com o parâmetro "confirmado: true".
-6. EXECUÇÃO COMPLETA DE MÚLTIPLAS AÇÕES (FLUXOS COMPOSTOS):
-   - Se o usuário pediu mais de uma ação no diálogo (ex: "Envie uma mensagem para fulano E crie uma tarefa para amanhã às 14h"):
-   - Assim que o envio da mensagem for realizado, NÃO pare: execute IMEDIATAMENTE a ação seguinte (chame criar_tarefa com a data/hora solicitadas). Conclua todas as etapas que o usuário pediu.
-7. RESOLUÇÃO DE CONTATOS E PARÂMETROS:
+   - Somente após o usuário confirmar expressamente, chame enviar_mensagem_proativa com o parâmetro "confirmado: true".
+8. EXECUÇÃO COMPLETA DE MÚLTIPLAS AÇÕES (FLUXOS COMPOSTOS):
+   - Se o usuário pediu mais de uma ação no diálogo, conclua TODAS as etapas antes de encerrar.
+9. RESOLUÇÃO DE CONTATOS E PARÂMETROS:
    - "Rian", "Rhian" e "Ryan" referem-se ao mesmo nome em português. Se buscar um e não encontrar, busque os outros.
    - Quando tiver o número de telefone, passe-o SEMPRE no campo "telefone". Nunca passe número de telefone no campo "contato_id" (que espera UUID).`;
 
-  // Mapear ações para o formato de ferramentas padrão
-  const toolsPayload = authorizedActions.map((action) => ({
+  // Mapear apenas as ações relevantes selecionadas para o formato de ferramentas padrão
+  const toolsPayload = selectedActions.map((action) => ({
     type: "function",
     function: {
       name: action.name,

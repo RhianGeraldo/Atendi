@@ -17,12 +17,12 @@ export const copilotSendMessageAction = createServerFn({ method: "POST" })
         z.object({
           role: z.enum(["user", "assistant", "system"]),
           content: z.string(),
-        })
+        }),
       ),
       currentRoute: z.string().optional(),
       selectedUnitId: z.string().uuid().optional().nullable(),
       screenContext: z.record(z.any()).optional(),
-    })
+    }),
   )
   .handler(async ({ data, context }) => {
     const { userId } = context as any;
@@ -32,7 +32,7 @@ export const copilotSendMessageAction = createServerFn({ method: "POST" })
     const { data: profile, error: profErr } = await supabaseAdmin
       .from("profiles")
       .select(
-        "id, name, email, role, department_id, has_matriz_access, custom_role_id, allowed_menus, custom_role:company_roles(id, name, allowed_menus, base_role), user_units(unit_id, role)"
+        "id, name, email, role, department_id, has_matriz_access, custom_role_id, allowed_menus, custom_role:company_roles(id, name, allowed_menus, base_role), user_units(unit_id, role)",
       )
       .eq("id", userId)
       .single();
@@ -56,7 +56,12 @@ export const copilotSendMessageAction = createServerFn({ method: "POST" })
     let unitName: string | null = null;
     let effectiveUnitId = selectedUnitId || null;
 
-    if (!effectiveUnitId && !profile.has_matriz_access && profile.role !== "admin_company" && profile.role !== "super_admin") {
+    if (
+      !effectiveUnitId &&
+      !profile.has_matriz_access &&
+      profile.role !== "admin_company" &&
+      profile.role !== "super_admin"
+    ) {
       const userUnits = (profile.user_units as any[]) || [];
       if (userUnits.length > 0) {
         effectiveUnitId = userUnits[0].unit_id;
@@ -86,7 +91,9 @@ export const copilotSendMessageAction = createServerFn({ method: "POST" })
       userEmail: profile.email || "",
       userRole,
       allowedMenus: effectiveMenus,
-      hasMatrizAccess: Boolean(profile.has_matriz_access || userRole === "admin_company" || userRole === "super_admin"),
+      hasMatrizAccess: Boolean(
+        profile.has_matriz_access || userRole === "admin_company" || userRole === "super_admin",
+      ),
       unitId: effectiveUnitId,
       unitName,
       userUnitIds: userUnits,
@@ -115,7 +122,7 @@ export const copilotGetSuggestionsAction = createServerFn({ method: "POST" })
   .validator(
     z.object({
       currentRoute: z.string().optional(),
-    })
+    }),
   )
   .handler(async ({ data, context }) => {
     const { userId } = context as any;
@@ -133,9 +140,9 @@ export const copilotGetSuggestionsAction = createServerFn({ method: "POST" })
     if (isAdmin) {
       if (currentRoute?.startsWith("/settings")) {
         return [
+          "Quais campanhas e regras estão ativas na Base da Empresa hoje?",
           "Como está configurado o SLA de atendimento hoje?",
           "Crie uma nova etiqueta chamada 'Cliente VIP' com cor verde",
-          "Adicione o motivo de encerramento 'Negociação de Preço'",
           "Quais colaboradores estão cadastrados na empresa?",
         ];
       }
@@ -143,24 +150,24 @@ export const copilotGetSuggestionsAction = createServerFn({ method: "POST" })
         return [
           "Adicione uma nova etapa 'Demonstração Agendada' no funil de vendas",
           "Quantas oportunidades temos no funil e qual o valor total?",
-          "Crie um novo funil de pós-venda para clientes fechados",
+          "Quais campanhas vigentes posso usar para destravar leads no funil?",
         ];
       }
       return [
+        "Quais campanhas estão ativas hoje na Base da Empresa?",
         "Qual o resumo das métricas e taxa de conversão desta semana?",
-        "Cadastre um procedimento de cancelamento no Playbook",
-        "Ajuste o limite de primeira resposta do SLA para 5 minutos",
-        "Liste todas as etiquetas cadastradas",
+        "Qual a política oficial de pagamento cadastrada para as IAs?",
+        "Como configuro um novo agente de IA ou campanha no sistema?",
       ];
     }
 
     // Sugestões para Atendentes
     if (currentRoute?.startsWith("/conversations")) {
       return [
-        "Como responder a uma objeção de preço alto segundo o Playbook?",
-        "Crie uma tarefa para eu retornar para o cliente amanhã às 14h",
-        "Pesquise o contato do cliente pelo telefone ou nome",
-        "Consulte no Playbook o procedimento de reembolso",
+        "Quais campanhas estão ativas hoje e quais são as regras?",
+        "Qual a ordem oficial das formas de pagamento?",
+        "Consulte no catálogo os pacotes e valores de depilação a laser",
+        "Como transfiro uma conversa ou desligo a IA no chat?",
       ];
     }
 
@@ -168,15 +175,15 @@ export const copilotGetSuggestionsAction = createServerFn({ method: "POST" })
       return [
         "Quais funis e etapas temos disponíveis no CRM?",
         "Crie uma nova oportunidade de R$ 1.500 no funil",
-        "Mova a oportunidade do lead para a próxima etapa",
+        "Consulte os pacotes e brindes da campanha vigente",
       ];
     }
 
     return [
+      "Quais campanhas estão ativas hoje na empresa?",
+      "Qual a política oficial de pagamento e o que NÃO atendemos?",
       "Quais tarefas pendentes eu tenho para hoje?",
-      "Consulte no Playbook as formas de pagamento aceitas",
-      "Como posso acelerar o fechamento de uma proposta?",
-      "Pesquise contatos cadastrados recentemente",
+      "Como funciona o Todoo e a fila do dia no sistema?",
     ];
   });
 
@@ -188,7 +195,7 @@ export const copilotTranscribeAudioAction = createServerFn({ method: "POST" })
       companyId: z.string().uuid(),
       audioBase64: z.string().min(1, "Áudio é obrigatório"),
       mimeType: z.string().optional().default("audio/webm"),
-    })
+    }),
   )
   .handler(async ({ data }) => {
     const { companyId, audioBase64, mimeType } = data;
@@ -220,12 +227,13 @@ export const copilotTranscribeAudioAction = createServerFn({ method: "POST" })
     let apiKey = aiSettings.keys?.[provider];
     if (!apiKey) {
       if (provider === "groq" && process.env.GROQ_API_KEY) apiKey = process.env.GROQ_API_KEY;
-      else if (provider === "openai" && process.env.OPENAI_API_KEY) apiKey = process.env.OPENAI_API_KEY;
+      else if (provider === "openai" && process.env.OPENAI_API_KEY)
+        apiKey = process.env.OPENAI_API_KEY;
     }
 
     if (!apiKey) {
       throw new Error(
-        `Nenhuma chave de API configurada para o provedor de transcrição (${provider}). Configure nas Configurações > IA.`
+        `Nenhuma chave de API configurada para o provedor de transcrição (${provider}). Configure nas Configurações > IA.`,
       );
     }
 
@@ -292,7 +300,11 @@ export const copilotTranscribeAudioAction = createServerFn({ method: "POST" })
 
     if (!response.ok) {
       const err = await response.text();
-      console.error("[copilotTranscribeAudioAction] Erro na API de transcrição:", response.status, err);
+      console.error(
+        "[copilotTranscribeAudioAction] Erro na API de transcrição:",
+        response.status,
+        err,
+      );
       throw new Error(`Falha na API de transcrição (${response.status}): ${err}`);
     }
 
@@ -305,4 +317,3 @@ export const copilotTranscribeAudioAction = createServerFn({ method: "POST" })
       provider,
     };
   });
-

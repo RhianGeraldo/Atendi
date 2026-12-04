@@ -11,6 +11,7 @@ import { quickMessagesActions } from "./actions/quick-messages";
 import { intelligenceActions } from "./actions/intelligence";
 import { callsActions } from "./actions/calls";
 import { knowledgeActions } from "./actions/knowledge";
+import { systemHelpActions } from "./actions/system-help";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import {
   assertCompanyUnitAccess,
@@ -30,7 +31,115 @@ export const allCopilotActions: CopilotAction[] = [
   ...intelligenceActions,
   ...callsActions,
   ...knowledgeActions,
+  ...systemHelpActions,
 ];
+
+const ACTION_GROUPS = {
+  core: new Set([
+    ...knowledgeActions.map((a) => a.name),
+    ...playbookActions.map((a) => a.name),
+    ...systemHelpActions.map((a) => a.name),
+    ...tasksActions.map((a) => a.name),
+  ]),
+  contacts: new Set(contactsActions.map((a) => a.name)),
+  conversations: new Set(conversationsActions.map((a) => a.name)),
+  quickMessages: new Set(quickMessagesActions.map((a) => a.name)),
+  crm: new Set(crmActions.map((a) => a.name)),
+  settings: new Set(settingsActions.map((a) => a.name)),
+  analytics: new Set(analyticsActions.map((a) => a.name)),
+  intelligence: new Set(intelligenceActions.map((a) => a.name)),
+  calls: new Set(callsActions.map((a) => a.name)),
+};
+
+/**
+ * Roteamento contextual de tools (Progressive Tool Loading):
+ * Reduz o envio de ~80 schemas para apenas ~15-30 ferramentas relevantes à tela e à intenção,
+ * mantendo latência baixa e alta precisão na escolha das tools (igual às IAs de atendimento).
+ */
+export function selectRelevantCopilotActions(
+  authorizedActions: CopilotAction[],
+  currentRoute?: string,
+  recentUserText?: string,
+): CopilotAction[] {
+  const route = (currentRoute || "").toLowerCase();
+  const text = (recentUserText || "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+
+  const selectedGroups = new Set<keyof typeof ACTION_GROUPS>(["core"]);
+
+  // 1. Por rota atual
+  if (route.startsWith("/conversations")) {
+    selectedGroups.add("conversations");
+    selectedGroups.add("contacts");
+    selectedGroups.add("quickMessages");
+  } else if (route.startsWith("/pipeline")) {
+    selectedGroups.add("crm");
+    selectedGroups.add("contacts");
+  } else if (route.startsWith("/contacts")) {
+    selectedGroups.add("contacts");
+    selectedGroups.add("conversations");
+  } else if (route.startsWith("/settings")) {
+    selectedGroups.add("settings");
+    selectedGroups.add("quickMessages");
+  } else if (route.startsWith("/reports") || route.startsWith("/dashboard")) {
+    selectedGroups.add("analytics");
+    selectedGroups.add("intelligence");
+  } else if (route.startsWith("/calls")) {
+    selectedGroups.add("calls");
+    selectedGroups.add("contacts");
+  }
+
+  // 2. Por palavras-chave da intenção do usuário (permite executar qualquer ação de qualquer tela)
+  if (
+    /whatsapp|mensagem|conversa|chat|enviar|dispar|instancia|canal|transferir|encerrar|atendimento/.test(
+      text,
+    )
+  ) {
+    selectedGroups.add("conversations");
+    selectedGroups.add("contacts");
+  }
+  if (/contato|cliente|telefone|numero|ddd|lead|cadastro|buscar/.test(text)) {
+    selectedGroups.add("contacts");
+  }
+  if (/mensagem rapida|template|atalho|\//.test(text)) {
+    selectedGroups.add("quickMessages");
+  }
+  if (/funil|pipeline|crm|oportunidade|etapa|proposta|venda|ganho|perdido|negocio/.test(text)) {
+    selectedGroups.add("crm");
+    selectedGroups.add("contacts");
+  }
+  if (
+    /configur|sla|etiqueta|motivo|usuario|equipe|departamento|horario|unidade|filial|agente|ia/.test(
+      text,
+    )
+  ) {
+    selectedGroups.add("settings");
+  }
+  if (
+    /metrica|relatorio|resumo|conversao|taxa|desempenho|ranking|estatistica|quantos|quantas|hoje|semana|mes/.test(
+      text,
+    )
+  ) {
+    selectedGroups.add("analytics");
+    selectedGroups.add("intelligence");
+  }
+  if (/ligacao|chamada|telefone|call|wavoip|atendicalls|discador/.test(text)) {
+    selectedGroups.add("calls");
+    selectedGroups.add("contacts");
+  }
+
+  const allowedNames = new Set<string>();
+  for (const group of selectedGroups) {
+    for (const name of ACTION_GROUPS[group]) {
+      allowedNames.add(name);
+    }
+  }
+
+  const filtered = authorizedActions.filter((a) => allowedNames.has(a.name));
+  return filtered.length > 0 ? filtered : authorizedActions;
+}
 
 const actionsByName = new Map<string, CopilotAction>();
 for (const action of allCopilotActions) {
