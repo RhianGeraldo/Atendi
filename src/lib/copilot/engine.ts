@@ -339,11 +339,29 @@ ${
             });
           } else if (actionName === "executar_ferramenta") {
             const innerName = String((parsedParams as any).nome || "").trim();
-            const innerParams =
-              (parsedParams as any).parametros &&
-              typeof (parsedParams as any).parametros === "object"
-                ? (parsedParams as any).parametros
-                : {};
+            const rawInner = (parsedParams as any).parametros;
+            let innerParams: Record<string, any> = {};
+
+            if (rawInner && typeof rawInner === "object" && !Array.isArray(rawInner)) {
+              innerParams = rawInner;
+            } else if (typeof rawInner === "string" && rawInner.trim()) {
+              try {
+                const parsedStr = JSON.parse(rawInner);
+                if (parsedStr && typeof parsedStr === "object") innerParams = parsedStr;
+              } catch {
+                // ignore
+              }
+            } else if (parsedParams && typeof parsedParams === "object") {
+              // Fallback defensivo: caso o modelo passe os parâmetros no nível raiz em vez de dentro de "parametros"
+              const {
+                nome: _ignoredNome,
+                parametros: _ignoredParams,
+                ...rest
+              } = parsedParams as Record<string, any>;
+              if (Object.keys(rest).length > 0) {
+                innerParams = rest;
+              }
+            }
 
             const actionResult = await executeCopilotAction(innerName, innerParams, context);
 
@@ -354,10 +372,23 @@ ${
               resultSummary: actionResult.message,
             });
 
+            // Se o modelo errou o nome da ferramenta, devolve sugestões próximas para autocorreção imediata
+            const toolPayloadResponse =
+              !actionResult.success && actionResult.message.includes("não encontrada")
+                ? {
+                    ...actionResult,
+                    sugestoes_proximas: searchAuthorizedCopilotTools(
+                      authorizedActions,
+                      innerName,
+                      3,
+                    ),
+                  }
+                : actionResult;
+
             conversationHistory.push({
               role: "tool",
               tool_call_id: toolCall.id,
-              content: JSON.stringify(actionResult),
+              content: JSON.stringify(toolPayloadResponse),
             });
           } else {
             const actionResult = await executeCopilotAction(actionName, parsedParams, context);
