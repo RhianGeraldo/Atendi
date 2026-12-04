@@ -16,6 +16,7 @@ import { todooTools } from "./tools/todoo";
 import { ticketsTools } from "./tools/tickets";
 import { servicesTools } from "./tools/services";
 import { aiAgentsTools } from "./tools/ai-agents";
+import { aiKnowledgeTools } from "./tools/ai-knowledge";
 
 export const allToolsList: McpToolDefinition[] = [
   ...unitsTools,
@@ -34,6 +35,7 @@ export const allToolsList: McpToolDefinition[] = [
   ...ticketsTools,
   ...servicesTools,
   ...aiAgentsTools,
+  ...aiKnowledgeTools,
 ];
 
 const toolsByName = new Map<string, McpToolDefinition>();

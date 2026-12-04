@@ -4,6 +4,12 @@ import { sendPlatformMessage } from "./message-sender";
 import { scheduleMessage, cancelScheduledMessagesForConversation } from "./scheduled-messages";
 import { sendMetaCapiEvent } from "./meta-capi";
 import { analyzeTicketWithAI } from "./ticket-ai";
+import {
+  buildCompanyKnowledgePromptSections,
+  fetchCompanyKnowledgeContext,
+  queryCompanySkillOnDemand,
+  resolveKnowledgeScopes,
+} from "./ai-context-builder";
 
 /**
  * Normaliza valores monetários para número float (ex: "R$ 1.500,50", "1500,00", 1500 -> 1500.5)
@@ -918,20 +924,48 @@ export async function generateAndSendAiResponse(conversationId: string, companyI
 
     systemPromptParts.push(contextHeader);
 
+    // Context Builder: Base Única da Empresa + Campanhas Vigentes + Índice de Skills (Progressive Disclosure)
+    const knowledgeScopes = resolveKnowledgeScopes(agent.knowledge_scopes);
+    const companyKnowledgeCtx = await fetchCompanyKnowledgeContext(effectiveCompanyId, agent.id);
+    const { sections: knowledgeSections, hasOnDemandSkills } = buildCompanyKnowledgePromptSections({
+      knowledge: companyKnowledgeCtx.knowledge,
+      skills: companyKnowledgeCtx.skills,
+      scopes: knowledgeScopes,
+      roleTemplate: agent.role_template,
+      applyVars,
+    });
+
+    const dynamicQueryHints = [
+      hasOnDemandSkills
+        ? "- Se precisar de detalhes de campanhas ativas, políticas ou tópicos listados em <skills_disponiveis> ou <campanhas_vigentes>, ACIONE 'consultar_conhecimento_empresa'."
+        : null,
+      knowledgeScopes.catalog
+        ? "- Se você precisar de planos, pacotes, combos ou valores de tratamentos, ACIONE a ferramenta 'buscar_servicos_combos'. Não invente valores nem planos que não foram consultados."
+        : null,
+      knowledgeScopes.playbook
+        ? "- Se o cliente tiver dúvidas sobre procedimentos, dor, contraindicações ou dúvidas clínicas/comerciais, ACIONE a ferramenta 'consultar_playbook'."
+        : null,
+    ].filter(Boolean);
+
     // Diretrizes Concisas de Ferramentas Nativas e Comunicação Humana
     systemPromptParts.push(`=== DIRETRIZES DE FERRAMENTAS E COMUNICAÇÃO ===
-1. FERRAMENTAS NATIVAS: Você dispõe de ferramentas nativas (tools) para executar ações e consultar dados sob demanda (como 'buscar_servicos_combos', 'consultar_playbook', 'criar_oportunidade', 'atualizar_oportunidade', 'criar_tarefa', 'definir_unidade', 'atualizar_nome_cliente', 'transferir_atendimento', 'delegar_para_outro_agente_ia', 'encerrar_atendimento' e 'agendar_mensagem'). Chame SEMPRE a ferramenta correspondente nativamente quando o contexto exigir.
+1. FERRAMENTAS NATIVAS: Você dispõe de ferramentas nativas (tools) para executar ações e consultar dados sob demanda. Chame SEMPRE a ferramenta correspondente nativamente quando o contexto exigir.
 2. SIGILO TÉCNICO RIGOROSO: É TERMINANTEMENTE PROIBIDO escrever tags textuais como '[CRIAR_OPORTUNIDADE]', '[ATUALIZAR_OPORTUNIDADE]', '[TRANSFERIR]', '[TRANSFERIR_AGENTE]', '[ENCERRAR]', '[CRIAR_TAREFA]', '[AGENDAR_MENSAGEM]' ou comandos entre colchetes no texto ao cliente. O cliente é uma pessoa real conversando via ${currentChannel} e deve receber exclusivamente mensagens naturais e acolhedoras.
 3. EXTENSÃO E ESTILO NO CANAL (${currentChannel.toUpperCase()}):
 - Mensagens super CURTAS e diretas: no máximo 1 a 2 linhas (1 a 2 frases curtas) na imensa maioria das interações.
 - NUNCA envie listas longas, blocos de texto ou palestras técnicas.
-- Termine SEMPRE com apenas UMA pergunta simples e direta para manter a conversa fluida.
-4. CONSULTA DINÂMICA SOB DEMANDA (SEM DADOS FIXOS NO PROMPT):
-- Se você precisar de planos, pacotes, combos ou valores de tratamentos, ACIONE a ferramenta 'buscar_servicos_combos'. Não invente valores nem planos que não foram consultados.
-- Se o cliente tiver dúvidas sobre procedimentos, dor, contraindicações ou dúvidas clínicas/comerciais, ACIONE a ferramenta 'consultar_playbook'.
+- Termine SEMPRE com apenas UMA pergunta simples e direta para manter a conversa fluida.${
+      dynamicQueryHints.length > 0
+        ? `\n4. CONSULTA DINÂMICA SOB DEMANDA (SEM DADOS FIXOS NO PROMPT):\n${dynamicQueryHints.join("\n")}`
+        : ""
+    }
 5. RESPEITO AO SEU PAPEL:
 - Siga estritamente o seu papel e objetivo configurados no seu perfil.
 - Se o seu papel for qualificar o cliente (SDR / Triagem), colete as informações necessárias (nome, procedimento/área de interesse e unidade/cidade) e transfira para a vendedora ou equipe humana sem tentar negociar ou fechar a venda.`);
+
+    for (const section of knowledgeSections) {
+      systemPromptParts.push(section);
+    }
 
     if (agent.prompt_personality)
       systemPromptParts.push(cleanPromptDirective(applyVars(agent.prompt_personality)));
@@ -1348,68 +1382,95 @@ export async function generateAndSendAiResponse(conversationId: string, companyI
       },
     });
 
+    // Ferramenta nativa para Consultar Base Única / Campanhas / Skills sob demanda (Progressive Disclosure)
+    if (hasOnDemandSkills) {
+      tools.push({
+        type: "function",
+        function: {
+          name: "consultar_conhecimento_empresa",
+          description:
+            "Consulta sob demanda as regras detalhadas de uma campanha vigente, política, FAQ, objeção ou script listado em <campanhas_vigentes> ou <skills_disponiveis>.",
+          parameters: {
+            type: "object",
+            properties: {
+              topico_ou_slug: {
+                type: "string",
+                description:
+                  "Slug exato do módulo/campanha (ex: 'micro-day', 'pos-black') ou termo de busca (ex: 'campanhas', 'pagamento', 'reagendamento').",
+              },
+            },
+            required: ["topico_ou_slug"],
+          },
+        },
+      });
+    }
+
     // Ferramenta nativa para Consultar Catálogo de Serviços e Combos sob demanda
-    tools.push({
-      type: "function",
-      function: {
-        name: "buscar_servicos_combos",
-        description:
-          "Consulta sob demanda pacotes, valores, sessões e combos no catálogo comercial oficial com inteligência de vendas (opção intermediária recomendada, upsell para ticket maior, downsell se a cliente achar caro, e cross-sell para queixas de pele/manchas).",
-        parameters: {
-          type: "object",
-          properties: {
-            areas: {
-              type: "array",
-              items: { type: "string" },
-              description:
-                "Áreas do corpo de interesse do cliente (ex: ['virilha', 'axilas', 'pernas']).",
-            },
-            termo_busca: {
-              type: "string",
-              description:
-                "Termo de busca ou nome do serviço/pacote (ex: 'laser', 'clareamento', 'virilha').",
-            },
-            estrategia: {
-              type: "string",
-              enum: [
-                "apresentacao_inicial",
-                "intermediario",
-                "upsell",
-                "downsell",
-                "cross_sell",
-                "todos",
-              ],
-              description: "Estratégia comercial do momento.",
+    if (knowledgeScopes.catalog) {
+      tools.push({
+        type: "function",
+        function: {
+          name: "buscar_servicos_combos",
+          description:
+            "Consulta sob demanda pacotes, valores, sessões e combos no catálogo comercial oficial com inteligência de vendas (opção intermediária recomendada, upsell para ticket maior, downsell se a cliente achar caro, e cross-sell para queixas de pele/manchas).",
+          parameters: {
+            type: "object",
+            properties: {
+              areas: {
+                type: "array",
+                items: { type: "string" },
+                description:
+                  "Áreas do corpo de interesse do cliente (ex: ['virilha', 'axilas', 'pernas']).",
+              },
+              termo_busca: {
+                type: "string",
+                description:
+                  "Termo de busca ou nome do serviço/pacote (ex: 'laser', 'clareamento', 'virilha').",
+              },
+              estrategia: {
+                type: "string",
+                enum: [
+                  "apresentacao_inicial",
+                  "intermediario",
+                  "upsell",
+                  "downsell",
+                  "cross_sell",
+                  "todos",
+                ],
+                description: "Estratégia comercial do momento.",
+              },
             },
           },
         },
-      },
-    });
+      });
+    }
 
     // Ferramenta nativa para Consultar Base de Conhecimento e Playbook sob demanda
-    tools.push({
-      type: "function",
-      function: {
-        name: "consultar_playbook",
-        description:
-          "Consulta sob demanda o Playbook Comercial e Base de Conhecimento da clínica para tirar dúvidas sobre procedimentos, regras clínicas, contraindicações, diferenciais técnicos ou scripts de objeção.",
-        parameters: {
-          type: "object",
-          properties: {
-            termo_busca: {
-              type: "string",
-              description:
-                "Termo ou dúvida do cliente para buscar no playbook (ex: 'dor', 'intervalo', 'contraindicações', 'sol', 'manchas').",
-            },
-            categoria: {
-              type: "string",
-              enum: ["all", "procedure", "faq", "pricing", "objection_script", "policy"],
-              description: "Categoria específica do playbook (opcional).",
+    if (knowledgeScopes.playbook) {
+      tools.push({
+        type: "function",
+        function: {
+          name: "consultar_playbook",
+          description:
+            "Consulta sob demanda o Playbook Comercial e Base de Conhecimento da clínica para tirar dúvidas sobre procedimentos, regras clínicas, contraindicações, diferenciais técnicos ou scripts de objeção.",
+          parameters: {
+            type: "object",
+            properties: {
+              termo_busca: {
+                type: "string",
+                description:
+                  "Termo ou dúvida do cliente para buscar no playbook (ex: 'dor', 'intervalo', 'contraindicações', 'sol', 'manchas').",
+              },
+              categoria: {
+                type: "string",
+                enum: ["all", "procedure", "faq", "pricing", "objection_script", "policy"],
+                description: "Categoria específica do playbook (opcional).",
+              },
             },
           },
         },
-      },
-    });
+      });
+    }
 
     if (agent.allow_opportunities) {
       tools.push({
@@ -1664,9 +1725,7 @@ export async function generateAndSendAiResponse(conversationId: string, companyI
     if (!transferAgentInput) {
       const detectedColleague = detectColleagueTransferFromText(cleanResponse, colleagues);
       if (detectedColleague) {
-        console.log(
-          `[ai-generator] Fallback detected transfer to colleague: ${detectedColleague}`,
-        );
+        console.log(`[ai-generator] Fallback detected transfer to colleague: ${detectedColleague}`);
         transferAgentInput = detectedColleague;
       }
     }
@@ -1980,6 +2039,20 @@ export async function generateAndSendAiResponse(conversationId: string, companyI
               `[ai-generator] Tool consultar_playbook retornou ${pbData.length} procedimentos para conv ${conv.id}`,
             );
           }
+        } else if (fnName === "consultar_conhecimento_empresa") {
+          hasQueryTools = true;
+          const queryText = typeof args.topico_ou_slug === "string" ? args.topico_ou_slug : "";
+          const result = await queryCompanySkillOnDemand(
+            effectiveCompanyId,
+            agent.id,
+            queryText,
+            applyVars,
+            knowledgeScopes,
+          );
+          toolExecutionResults[call.id] = result;
+          console.log(
+            `[ai-generator] Tool consultar_conhecimento_empresa("${queryText}") retornou ${result.total || 0} itens para conv ${conv.id}`,
+          );
         }
       }
     }

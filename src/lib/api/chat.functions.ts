@@ -3180,8 +3180,13 @@ export const salesCoachAction = createServerFn({ method: "POST" })
       .join("\n");
 
     const playbookSummary = await getCompanyPlaybookSummary(companyId);
+    const { getCompanyKnowledgeSummaryForCoach } = await import("@/lib/server/ai-context-builder");
+    const companyKnowledgeSummary = await getCompanyKnowledgeSummaryForCoach(companyId);
 
     let systemPrompt = aiSettings.sales_coach_prompt || "Você é um treinador de vendas de elite.";
+    if (companyKnowledgeSummary) {
+      systemPrompt += `\n\n=== BASE OFICIAL ÚNICA DA EMPRESA & CAMPANHAS VIGENTES ===\n${companyKnowledgeSummary}`;
+    }
     if (playbookSummary) {
       systemPrompt += `\n\n${playbookSummary}\n\nIMPORTANTE: Avalie se o atendimento do vendedor seguiu os procedimentos, explicações e regras oficiais do Playbook da empresa acima. Identifique se o vendedor deixou de usar os argumentos e benefícios oficiais da empresa.`;
     }
@@ -3514,9 +3519,7 @@ function hasRealContactName(name?: string | null): boolean {
   const trimmed = name.trim();
   if (!trimmed) return false;
   const lower = trimmed.toLowerCase();
-  if (
-    ["cliente", "lead", "desconhecido", "sem nome", "contato", "novo contato"].includes(lower)
-  ) {
+  if (["cliente", "lead", "desconhecido", "sem nome", "contato", "novo contato"].includes(lower)) {
     return false;
   }
   const lettersOnly = trimmed.replace(/[^a-zA-ZÀ-ÿ]/g, "");
@@ -3547,14 +3550,7 @@ function syncChecklistWithDbState(params: {
   hasMultipleUnits: boolean;
   hasOpenOpp: boolean;
 }): LiveSalesCoachData["system_actions"] {
-  const {
-    actions,
-    contactHasRealName,
-    hasSource,
-    hasUnit,
-    hasMultipleUnits,
-    hasOpenOpp,
-  } = params;
+  const { actions, contactHasRealName, hasSource, hasUnit, hasMultipleUnits, hasOpenOpp } = params;
 
   const synced = (actions || []).map((act) => {
     if (act.applied) return act;
@@ -3648,9 +3644,7 @@ function extractSearchTokens(text: string): string[] {
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
     .replace(/[^a-z0-9\s]/g, " ");
-  const tokens = normalized
-    .split(/\s+/)
-    .filter((w) => w.length >= 3 && !PT_STOPWORDS.has(w));
+  const tokens = normalized.split(/\s+/).filter((w) => w.length >= 3 && !PT_STOPWORDS.has(w));
   return Array.from(new Set(tokens));
 }
 
@@ -3829,8 +3823,7 @@ export const liveSalesCoachAction = createServerFn({ method: "POST" })
     const aiSettings = (company?.ai_settings as any) || {};
     const configuredFunnelSteps = resolveSalesCoachFunnelSteps(aiSettings);
     const messages = messagesRes.data;
-    const sellerFirstName =
-      sellerProfileRes.data?.name?.trim().split(/\s+/)[0] || "Vendedora";
+    const sellerFirstName = sellerProfileRes.data?.name?.trim().split(/\s+/)[0] || "Vendedora";
     const contactHasRealName = hasRealContactName(contact?.name);
     const safeContactGreetingName = contactHasRealName ? contactName : "";
     const sellerSelfIntro = isGenericAgentName(sellerFirstName)
@@ -3944,9 +3937,7 @@ export const liveSalesCoachAction = createServerFn({ method: "POST" })
 
     // 4. Resolver motor e chave de IA da empresa
     let provider =
-      aiSettings.engines?.sales_coach ||
-      aiSettings.engines?.chatbot ||
-      aiSettings.engines?.text;
+      aiSettings.engines?.sales_coach || aiSettings.engines?.chatbot || aiSettings.engines?.text;
     let apiKey = provider && provider !== "none" ? aiSettings.keys?.[provider] : null;
 
     // Se o provedor primário não tem chave válida, busca qualquer provedor configurado
@@ -3985,43 +3976,45 @@ export const liveSalesCoachAction = createServerFn({ method: "POST" })
       .eq("company_id", companyId);
     const pipeIds = (compPipelines || []).map((p) => p.id);
 
-    const [unitsRes, stagesRes, existingOppsRes, packagesRes, playbookProcsRes] = await Promise.all([
-      supabaseAdmin
-        .from("units")
-        .select("id, name")
-        .eq("company_id", companyId)
-        .eq("active", true),
-      pipeIds.length > 0
-        ? supabaseAdmin
-            .from("pipeline_stages")
-            .select("id, name")
-            .in("pipeline_id", pipeIds)
-            .order("order", { ascending: true })
-        : Promise.resolve({ data: [] }),
-      contact?.id
-        ? supabaseAdmin
-            .from("opportunities")
-            .select("id, title, value, status, stage_id, pipeline_stages(name)")
-            .eq("contact_id", contact.id)
-            .eq("status", "open")
-            .limit(1)
-        : Promise.resolve({ data: [] }),
-      supabaseAdmin
-        .from("company_services_packages")
-        .select(
-          "name, category, areas, strategic_role, sessions_count, anchor_price, installment_text, installment_value, cash_price, bonus_gift, sales_pitch",
-        )
-        .eq("company_id", companyId)
-        .eq("is_active", true)
-        .order("order_index", { ascending: true })
-        .limit(30),
-      supabaseAdmin
-        .from("sales_playbook_procedures")
-        .select("title, category, content, key_points, target_audience")
-        .eq("company_id", companyId)
-        .eq("is_active", true)
-        .order("created_at", { ascending: true }),
-    ]);
+    const [unitsRes, stagesRes, existingOppsRes, packagesRes, playbookProcsRes] = await Promise.all(
+      [
+        supabaseAdmin
+          .from("units")
+          .select("id, name")
+          .eq("company_id", companyId)
+          .eq("active", true),
+        pipeIds.length > 0
+          ? supabaseAdmin
+              .from("pipeline_stages")
+              .select("id, name")
+              .in("pipeline_id", pipeIds)
+              .order("order", { ascending: true })
+          : Promise.resolve({ data: [] }),
+        contact?.id
+          ? supabaseAdmin
+              .from("opportunities")
+              .select("id, title, value, status, stage_id, pipeline_stages(name)")
+              .eq("contact_id", contact.id)
+              .eq("status", "open")
+              .limit(1)
+          : Promise.resolve({ data: [] }),
+        supabaseAdmin
+          .from("company_services_packages")
+          .select(
+            "name, category, areas, strategic_role, sessions_count, anchor_price, installment_text, installment_value, cash_price, bonus_gift, sales_pitch",
+          )
+          .eq("company_id", companyId)
+          .eq("is_active", true)
+          .order("order_index", { ascending: true })
+          .limit(30),
+        supabaseAdmin
+          .from("sales_playbook_procedures")
+          .select("title, category, content, key_points, target_audience")
+          .eq("company_id", companyId)
+          .eq("is_active", true)
+          .order("created_at", { ascending: true }),
+      ],
+    );
 
     const companyUnits = unitsRes.data || [];
     const pipelineStages = ((stagesRes as any).data || []).map((s: any) => ({
@@ -4085,13 +4078,11 @@ export const liveSalesCoachAction = createServerFn({ method: "POST" })
       queryTokens,
       showFullPricing,
     );
-    const catalogSummary = buildFocusedCatalogContext(
-      activePackages,
-      queryTokens,
-      showFullPricing,
-    );
+    const catalogSummary = buildFocusedCatalogContext(activePackages, queryTokens, showFullPricing);
 
     // 7. Montar o System Prompt especializado do Live Sales Coach
+    const { getCompanyKnowledgeSummaryForCoach } = await import("@/lib/server/ai-context-builder");
+    const companyKnowledgeSummary = await getCompanyKnowledgeSummaryForCoach(companyId);
     const customPrompt = aiSettings.sales_coach_prompt || "";
     const funnelStepsTemplate = JSON.stringify(
       configuredFunnelSteps.map((s) => ({
@@ -4162,6 +4153,8 @@ ${catalogSummary ? `=== CATÁLOGO OFICIAL DE SERVIÇOS, PACOTES E PREÇOS ===\nU
 ${showFullPricing && salesStrategy ? `=== ESTRATÉGIA COMERCIAL (UPSELL / DOWNSELL / ANCORAGEM) ===\n${JSON.stringify(salesStrategy)}\n` : ""}
 
 ${prevMemory ? `=== MEMÓRIA DE FATOS ANTERIORES DA CONVERSA ===\n${JSON.stringify(prevMemory, null, 2)}\n` : ""}
+
+${companyKnowledgeSummary ? `=== BASE OFICIAL ÚNICA DA EMPRESA & CAMPANHAS VIGENTES ===\n${companyKnowledgeSummary}\n` : ""}
 
 ${playbookSummary ? `=== PLAYBOOK OFICIAL & REGRAS COMERCIAIS DA EMPRESA ===\n${playbookSummary}\n` : ""}
 
@@ -4258,7 +4251,10 @@ O JSON deve ter EXATAMENTE a seguinte estrutura:
         rawOutput = json.choices[0].message.content;
       } else if (provider === "groq") {
         const groqModel =
-          customModel && !customModel.startsWith("openai/") && !customModel.startsWith("anthropic/") && !customModel.startsWith("google/")
+          customModel &&
+          !customModel.startsWith("openai/") &&
+          !customModel.startsWith("anthropic/") &&
+          !customModel.startsWith("google/")
             ? customModel
             : "llama-3.3-70b-versatile";
         const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
@@ -4383,8 +4379,7 @@ O JSON deve ter EXATAMENTE a seguinte estrutura:
           id: step.id,
           title: step.title,
           status: idx === 0 ? "in_progress" : "pending",
-          description:
-            structuredData.funnel_steps?.[idx]?.description || step.description,
+          description: structuredData.funnel_steps?.[idx]?.description || step.description,
         }));
         structuredData.live_corrections = (structuredData.live_corrections || []).filter(
           (c) => c.severity === "tip",
@@ -4496,10 +4491,7 @@ export const applyCoachSystemActionAction = createServerFn({ method: "POST" })
       if (!hasRealContactName(name)) {
         throw new Error("Informe um nome válido para o cliente.");
       }
-      const { error } = await supabaseAdmin
-        .from("contacts")
-        .update({ name })
-        .eq("id", contactId);
+      const { error } = await supabaseAdmin.from("contacts").update({ name }).eq("id", contactId);
 
       if (error) throw new Error(`Erro ao salvar nome: ${error.message}`);
       await markCoachActionApplied("set_name");
@@ -4507,8 +4499,7 @@ export const applyCoachSystemActionAction = createServerFn({ method: "POST" })
     }
 
     if (data.actionType === "set_source") {
-      const source =
-        typeof data.payload.source === "string" ? data.payload.source.trim() : "";
+      const source = typeof data.payload.source === "string" ? data.payload.source.trim() : "";
       if (!source) throw new Error("Origem não informada.");
       const sourceDetails = data.payload.source_details || null;
       const { error } = await supabaseAdmin
@@ -4528,7 +4519,9 @@ export const applyCoachSystemActionAction = createServerFn({ method: "POST" })
     if (data.actionType === "set_unit") {
       const rawUnitId = typeof data.payload.unit_id === "string" ? data.payload.unit_id.trim() : "";
       const rawUnitName =
-        typeof data.payload.unit_name === "string" ? data.payload.unit_name.trim().toLowerCase() : "";
+        typeof data.payload.unit_name === "string"
+          ? data.payload.unit_name.trim().toLowerCase()
+          : "";
 
       const { data: compUnits } = await supabaseAdmin
         .from("units")

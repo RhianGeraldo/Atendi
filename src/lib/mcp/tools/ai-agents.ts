@@ -103,6 +103,8 @@ export const aiAgentsTools: McpToolDefinition[] = [
           allow_opportunities,
           allow_tickets,
           allow_cadence,
+          role_template,
+          knowledge_scopes,
           unit_id,
           instance_id,
           department_id,
@@ -133,6 +135,8 @@ export const aiAgentsTools: McpToolDefinition[] = [
           id: a.id,
           nome: a.name,
           funcao_tipo: a.ai_type,
+          papel_pronto: a.role_template || "custom",
+          escopos_base_empresa: a.knowledge_scopes || null,
           descricao: a.description,
           provedor: a.provider || "default",
           modelo: a.model,
@@ -232,6 +236,8 @@ export const aiAgentsTools: McpToolDefinition[] = [
         id: agent.id,
         nome: agent.name,
         funcao_tipo: agent.ai_type,
+        papel_pronto: (agent as any).role_template || "custom",
+        escopos_base_empresa: (agent as any).knowledge_scopes || null,
         descricao: agent.description,
         provedor: agent.provider || "default",
         modelo: agent.model,
@@ -307,6 +313,26 @@ export const aiAgentsTools: McpToolDefinition[] = [
           type: "string",
           description: "Nova função/tipo (ex: 'Vendedor / SDR', 'Suporte').",
         },
+        papel_pronto: {
+          type: "string",
+          enum: ["custom", "sdr_triage", "sales_warmup", "scheduling", "billing", "support"],
+          description:
+            "Template de papel guiado ('sdr_triage', 'sales_warmup', 'scheduling', 'billing', 'support' ou 'custom'). Dispensa prompts gigantes.",
+        },
+        escopos_base_empresa: {
+          type: "object",
+          description:
+            "Quais blocos da Base Única da Empresa este agente pode consultar (company_profile, payment_rules, campaigns, skills, catalog, playbook, useful_links).",
+          properties: {
+            company_profile: { type: "boolean" },
+            payment_rules: { type: "boolean" },
+            campaigns: { type: "boolean" },
+            skills: { type: "boolean" },
+            catalog: { type: "boolean" },
+            playbook: { type: "boolean" },
+            useful_links: { type: "boolean" },
+          },
+        },
         descricao: {
           type: "string",
           description:
@@ -334,7 +360,7 @@ export const aiAgentsTools: McpToolDefinition[] = [
         prompt_informacoes_extras: {
           type: "string",
           description:
-            "Informações sobre a empresa, diferenciais, localização e regras de negócio.",
+            "Informações extras EXCLUSIVAS deste agente (opcional). Para regras, pagamento, portfólio e campanhas da empresa, prefira 'atualizar_base_ia_empresa' e 'salvar_skill_campanha_ia'.",
         },
         ativo: { type: "boolean", description: "Ligar ou pausar o agente." },
         assumir_conversas_padrao: {
@@ -451,6 +477,18 @@ export const aiAgentsTools: McpToolDefinition[] = [
 
       if (args.nome !== undefined) updates.name = args.nome.trim();
       if (args.tipo_funcao !== undefined) updates.ai_type = args.tipo_funcao.trim();
+      if (args.papel_pronto !== undefined) {
+        updates.role_template = args.papel_pronto === "custom" ? null : args.papel_pronto;
+      }
+      if (
+        args.escopos_base_empresa !== undefined &&
+        typeof args.escopos_base_empresa === "object"
+      ) {
+        updates.knowledge_scopes = {
+          ...((existing as any).knowledge_scopes || {}),
+          ...args.escopos_base_empresa,
+        };
+      }
       if (args.descricao !== undefined) updates.description = args.descricao.trim() || null;
       if (args.modelo !== undefined) updates.model = args.modelo.trim();
       if (args.provedor !== undefined) updates.provider = args.provedor;
@@ -660,6 +698,26 @@ export const aiAgentsTools: McpToolDefinition[] = [
           type: "string",
           description: "Tipo / Função (ex: 'Vendedor / SDR', 'Suporte Técnico', 'Pós-Venda').",
         },
+        papel_pronto: {
+          type: "string",
+          enum: ["custom", "sdr_triage", "sales_warmup", "scheduling", "billing", "support"],
+          description:
+            "Template de papel guiado ('sdr_triage', 'sales_warmup', 'scheduling', 'billing', 'support' ou 'custom').",
+        },
+        escopos_base_empresa: {
+          type: "object",
+          description:
+            "Quais blocos da Base Única da Empresa este agente pode consultar (company_profile, payment_rules, campaigns, skills, catalog, playbook, useful_links).",
+          properties: {
+            company_profile: { type: "boolean" },
+            payment_rules: { type: "boolean" },
+            campaigns: { type: "boolean" },
+            skills: { type: "boolean" },
+            catalog: { type: "boolean" },
+            playbook: { type: "boolean" },
+            useful_links: { type: "boolean" },
+          },
+        },
         descricao: {
           type: "string",
           description: "Resumo da função em 1 frase para outros agentes de IA.",
@@ -769,6 +827,11 @@ export const aiAgentsTools: McpToolDefinition[] = [
         company_id: context.companyId,
         name: args.nome.trim(),
         ai_type: args.tipo_funcao.trim(),
+        role_template:
+          args.papel_pronto && args.papel_pronto !== "custom" ? args.papel_pronto : null,
+        ...(args.escopos_base_empresa && typeof args.escopos_base_empresa === "object"
+          ? { knowledge_scopes: args.escopos_base_empresa }
+          : {}),
         description: args.descricao ? args.descricao.trim() : null,
         provider: args.provedor || "default",
         model: args.modelo || "gpt-4o",
@@ -894,6 +957,8 @@ export const aiAgentsTools: McpToolDefinition[] = [
         company_id: context.companyId,
         name: args.novo_nome.trim(),
         ai_type: source.ai_type,
+        role_template: (source as any).role_template ?? null,
+        knowledge_scopes: (source as any).knowledge_scopes ?? undefined,
         description: source.description,
         provider: source.provider,
         model: source.model,
