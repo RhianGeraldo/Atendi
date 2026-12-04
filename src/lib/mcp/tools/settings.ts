@@ -920,16 +920,29 @@ export const settingsTools: McpToolDefinition[] = [
       // Buscar agentes de IA para correlacionar com as instâncias
       const { data: companyAgents } = await supabaseAdmin
         .from("ai_agents")
-        .select("id, name, ai_type, is_active, instance_id, is_main_agent")
+        .select(
+          "id, name, ai_type, is_active, instance_id, unit_id, is_main_agent, active_by_default",
+        )
         .eq("company_id", context.companyId);
 
       return {
         total: instances?.length || 0,
         canais: (instances || []).map((inst: any) => {
           const phone = inst.owner_jid ? String(inst.owner_jid).replace(/@.*$/, "") : null;
+          // 1. Agentes dedicados a este canal (prioriza is_main_agent e active_by_default)
+          const channelAgents = (companyAgents || [])
+            .filter((a: any) => a.instance_id === inst.id && a.is_active)
+            .sort(
+              (a: any, b: any) =>
+                Number(Boolean(b.is_main_agent)) - Number(Boolean(a.is_main_agent)) ||
+                Number(Boolean(b.active_by_default)) - Number(Boolean(a.active_by_default)),
+            );
+          // 2. Fallback apenas para agentes GLOBAIS (sem instance_id e sem unit_id), nunca vazando de outro canal
           const linkedAgent =
-            companyAgents?.find((a: any) => a.instance_id === inst.id) ||
-            companyAgents?.find((a: any) => a.is_main_agent) ||
+            channelAgents[0] ||
+            companyAgents?.find(
+              (a: any) => a.is_active && !a.instance_id && !a.unit_id && a.is_main_agent,
+            ) ||
             null;
 
           return {

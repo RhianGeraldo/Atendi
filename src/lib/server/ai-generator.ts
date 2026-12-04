@@ -469,13 +469,14 @@ export async function resolveAiAgentForConversation({
     }
   }
 
-  // 3. Prioridade 3: Agente ativo vinculado à unidade física
+  // 3. Prioridade 3: Agente ativo vinculado à unidade física (apenas agentes sem restrição de canal específico)
   if (unitId) {
     const { data: unitAgents } = await supabaseAdmin
       .from("ai_agents")
       .select("id, name, is_main_agent, active_by_default, is_active")
       .eq("company_id", companyId)
       .eq("unit_id", unitId)
+      .is("instance_id", null)
       .eq("is_active", true)
       .order("is_main_agent", { ascending: false })
       .order("active_by_default", { ascending: false })
@@ -490,11 +491,14 @@ export async function resolveAiAgentForConversation({
     }
   }
 
-  // 4. Prioridade 4: Agente Principal ativo da empresa (is_main_agent = true)
+  // 4. Prioridade 4: Agente Principal GLOBAL da empresa (instance_id IS NULL e unit_id IS NULL)
+  // Agentes vinculados a um canal ou unidade específica NUNCA vazam para outros canais!
   const { data: mainAgents } = await supabaseAdmin
     .from("ai_agents")
     .select("id, name, is_main_agent, active_by_default, is_active")
     .eq("company_id", companyId)
+    .is("instance_id", null)
+    .is("unit_id", null)
     .eq("is_active", true)
     .eq("is_main_agent", true)
     .limit(1);
@@ -503,15 +507,17 @@ export async function resolveAiAgentForConversation({
     const mainAgent = mainAgents[0];
     return {
       agent: mainAgent,
-      aiActive: mainAgent.active_by_default ?? false,
+      aiActive: Boolean(mainAgent.active_by_default),
     };
   }
 
-  // 5. Prioridade 5: Agente ativo por padrão (active_by_default = true)
+  // 5. Prioridade 5: Agente GLOBAL ativo por padrão (instance_id IS NULL e unit_id IS NULL)
   const { data: defaultAgents } = await supabaseAdmin
     .from("ai_agents")
     .select("id, name, is_main_agent, active_by_default, is_active")
     .eq("company_id", companyId)
+    .is("instance_id", null)
+    .is("unit_id", null)
     .eq("is_active", true)
     .eq("active_by_default", true)
     .limit(1);
@@ -523,11 +529,13 @@ export async function resolveAiAgentForConversation({
     };
   }
 
-  // 6. Fallback final: Primeiro agente ativo da empresa
+  // 6. Fallback final: Primeiro agente GLOBAL ativo da empresa (instance_id IS NULL e unit_id IS NULL)
   const { data: anyActiveAgent } = await supabaseAdmin
     .from("ai_agents")
     .select("id, name, is_main_agent, active_by_default, is_active")
     .eq("company_id", companyId)
+    .is("instance_id", null)
+    .is("unit_id", null)
     .eq("is_active", true)
     .limit(1)
     .maybeSingle();
@@ -535,7 +543,7 @@ export async function resolveAiAgentForConversation({
   if (anyActiveAgent) {
     return {
       agent: anyActiveAgent,
-      aiActive: anyActiveAgent.active_by_default ?? false,
+      aiActive: Boolean(anyActiveAgent.active_by_default),
     };
   }
 
