@@ -1329,20 +1329,24 @@ export async function processEvogoWebhookBody(
           if (conv.ai_agent_id) {
             aiActive = true;
           } else {
-            // Find agent mapped to this instance, or any active agent
-            const { data: fallbackAgents } = await supabaseAdmin
-              .from("ai_agents")
-              .select("id")
-              .eq("company_id", company_id)
-              .eq("is_active", true)
-              .order("instance_id", { ascending: false })
-              .limit(1);
+            // Resolve agente respeitando o isolamento de canal/instância
+            const resolution = await resolveAiAgentForConversation({
+              companyId: company_id,
+              instanceId: instance_id,
+              unitId: unit_id,
+            });
 
-            if (fallbackAgents && fallbackAgents.length > 0) {
+            if (resolution.agent) {
               aiActive = true;
               await supabaseAdmin
                 .from("conversations")
-                .update({ ai_agent_id: fallbackAgents[0].id })
+                .update({ ai_agent_id: resolution.agent.id })
+                .eq("id", conversationId);
+            } else {
+              aiActive = false;
+              await supabaseAdmin
+                .from("conversations")
+                .update({ ai_active: false, ai_agent_id: null })
                 .eq("id", conversationId);
             }
           }

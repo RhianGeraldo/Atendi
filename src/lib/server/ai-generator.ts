@@ -2207,64 +2207,77 @@ export async function generateAndSendAiResponse(conversationId: string, companyI
           let whatsAppAgentId: string | null = null;
           let whatsAppAgentName = "Helena";
 
-          // Prioridade 1: Agente dedicado à instância de WhatsApp de destino (se houver)
-          const { data: instAgent } = await supabaseAdmin
+          // Prioridade 1: Agente dedicado à instância de WhatsApp de destino (priorizando Vendas ou Principal)
+          const { data: instAgents } = await supabaseAdmin
             .from("ai_agents")
-            .select("id, name")
+            .select("id, name, ai_type, is_main_agent, active_by_default")
             .eq("company_id", effectiveCompanyId)
             .eq("instance_id", targetInstanceId)
             .eq("is_active", true)
-            .maybeSingle();
+            .neq("id", agent.id)
+            .order("is_main_agent", { ascending: false })
+            .order("active_by_default", { ascending: false })
+            .limit(5);
 
-          if (instAgent && instAgent.id !== agent.id) {
-            whatsAppAgentId = instAgent.id;
-            whatsAppAgentName = instAgent.name;
+          if (instAgents && instAgents.length > 0) {
+            const preferredSales = instAgents.find((a: any) =>
+              String(a.ai_type || "")
+                .toLowerCase()
+                .includes("vendas"),
+            );
+            const chosen = preferredSales || instAgents[0];
+            whatsAppAgentId = chosen.id;
+            whatsAppAgentName = chosen.name;
           }
 
-          // Prioridade 2: Agente dedicado à unidade de destino (se houver)
+          // Prioridade 2: Agente dedicado à unidade de destino (sem restrição de outro canal)
           if (!whatsAppAgentId && targetUnitId) {
-            const { data: unitAgent } = await supabaseAdmin
+            const { data: unitAgents } = await supabaseAdmin
               .from("ai_agents")
               .select("id, name")
               .eq("company_id", effectiveCompanyId)
               .eq("unit_id", targetUnitId)
+              .is("instance_id", null)
               .eq("is_active", true)
-              .maybeSingle();
-            if (unitAgent && unitAgent.id !== agent.id) {
-              whatsAppAgentId = unitAgent.id;
-              whatsAppAgentName = unitAgent.name;
+              .neq("id", agent.id)
+              .order("is_main_agent", { ascending: false })
+              .limit(1);
+            if (unitAgents && unitAgents.length > 0) {
+              whatsAppAgentId = unitAgents[0].id;
+              whatsAppAgentName = unitAgents[0].name;
             }
           }
 
           // Prioridade 3: Agente especialista em Vendas no WhatsApp (ex: "Helena - Consultora de Vendas")
           if (!whatsAppAgentId) {
-            const { data: salesAgent } = await supabaseAdmin
+            const { data: salesAgents } = await supabaseAdmin
               .from("ai_agents")
               .select("id, name")
               .eq("company_id", effectiveCompanyId)
               .neq("id", agent.id)
               .eq("is_active", true)
               .ilike("ai_type", "%Vendas%")
-              .maybeSingle();
-            if (salesAgent) {
-              whatsAppAgentId = salesAgent.id;
-              whatsAppAgentName = salesAgent.name;
+              .limit(1);
+            if (salesAgents && salesAgents.length > 0) {
+              whatsAppAgentId = salesAgents[0].id;
+              whatsAppAgentName = salesAgents[0].name;
             }
           }
 
-          // Prioridade 4: Agente principal da empresa (excluindo o agente do Instagram)
+          // Prioridade 4: Agente principal global da empresa (excluindo o agente do Instagram)
           if (!whatsAppAgentId) {
-            const { data: mainAgent } = await supabaseAdmin
+            const { data: mainAgents } = await supabaseAdmin
               .from("ai_agents")
               .select("id, name")
               .eq("company_id", effectiveCompanyId)
               .neq("id", agent.id)
+              .is("instance_id", null)
               .eq("is_active", true)
               .eq("is_main_agent", true)
-              .maybeSingle();
-            if (mainAgent) {
-              whatsAppAgentId = mainAgent.id;
-              whatsAppAgentName = mainAgent.name;
+              .limit(1);
+            if (mainAgents && mainAgents.length > 0) {
+              whatsAppAgentId = mainAgents[0].id;
+              whatsAppAgentName = mainAgents[0].name;
             }
           }
 
