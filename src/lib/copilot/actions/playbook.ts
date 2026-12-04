@@ -15,19 +15,33 @@ export const playbookActions: CopilotAction[] = [
         termo_busca: {
           type: "string",
           description:
-            "Palavra-chave ou assunto da dúvida (ex: 'reembolso', 'parcelamento', 'garantia', 'harmonização').",
+            "Palavra-chave ou assunto da dúvida (ex: 'clareamento', 'peeling', 'rejuvenescimento', 'reembolso', 'parcelamento').",
+        },
+        categoria: {
+          type: "string",
+          enum: ["all", "procedure", "faq", "pricing", "objection_script", "policy"],
+          description:
+            "Filtrar por categoria do Playbook (ex: 'procedure' para listar todos os procedimentos clínicos, 'objection_script' para objeções). Opcional.",
         },
       },
     },
     execute: async (params: any, context: CopilotContext) => {
+      const hasTerm = Boolean(params.termo_busca?.trim());
+      const hasCategory = Boolean(params.categoria && params.categoria !== "all");
+
       let query = supabaseAdmin
         .from("sales_playbook_procedures")
         .select("id, title, category, content, key_points, updated_at")
         .eq("company_id", context.companyId)
+        .eq("is_active", true)
         .order("title", { ascending: true })
-        .limit(10);
+        .limit(hasTerm || hasCategory ? 20 : 40);
 
-      if (params.termo_busca?.trim()) {
+      if (hasCategory) {
+        query = query.eq("category", params.categoria);
+      }
+
+      if (hasTerm) {
         const term = params.termo_busca.trim();
         query = query.or(`title.ilike.%${term}%,content.ilike.%${term}%,category.ilike.%${term}%`);
       }
@@ -35,10 +49,22 @@ export const playbookActions: CopilotAction[] = [
       const { data: procedures, error } = await query;
       if (error) return { success: false, message: `Erro ao consultar Playbook: ${error.message}` };
 
+      const list = procedures || [];
+      // Se não houve filtro nem termo e há muitos itens, retorna resumo compacto (título + categoria) para não estourar tokens nem cortar itens de P a Z
+      const data =
+        !hasTerm && !hasCategory && list.length > 12
+          ? list.map((p: any) => ({
+              id: p.id,
+              titulo: p.title,
+              categoria: p.category,
+              resumo: p.key_points || String(p.content || "").slice(0, 140),
+            }))
+          : list;
+
       return {
         success: true,
-        message: `${procedures?.length || 0} procedimentos encontrados no Playbook.`,
-        data: procedures || [],
+        message: `${list.length} item(ns) encontrado(s) no Playbook.`,
+        data,
       };
     },
   },

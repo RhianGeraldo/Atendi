@@ -119,7 +119,14 @@ export const knowledgeActions: CopilotAction[] = [
         query = query.or(`unit_id.is.null,unit_id.eq.${context.unitId}`);
       }
 
-      const { data: pkgs, error } = await query;
+      const [{ data: pkgs, error }, { data: knowledgeRow }] = await Promise.all([
+        query,
+        supabaseAdmin
+          .from("company_ai_knowledge" as any)
+          .select("services_offered, services_not_offered")
+          .eq("company_id", context.companyId)
+          .maybeSingle(),
+      ]);
       if (error) {
         return { success: false, message: `Erro ao consultar catálogo: ${error.message}` };
       }
@@ -137,25 +144,30 @@ export const knowledgeActions: CopilotAction[] = [
               areas.some((a: string) => a.includes(search))
             );
           })
-        : allPkgs.slice(0, 15);
+        : allPkgs.slice(0, 20);
 
+      const k = knowledgeRow as any;
       return {
         success: true,
-        message: `${filtered.length} pacote(s)/serviço(s) encontrado(s) no catálogo oficial.`,
-        data: filtered.map((p: any) => ({
-          nome: p.name,
-          categoria: p.category,
-          tipo: p.type,
-          areas: p.areas,
-          sessoes: p.sessions_count,
-          preco_tabela: p.anchor_price,
-          a_vista: p.cash_price,
-          parcelamento:
-            p.installment_text ||
-            (p.installment_value ? `12x de R$ ${Number(p.installment_value).toFixed(2)}` : null),
-          brinde: p.bonus_gift,
-          dica_venda: p.sales_pitch,
-        })),
+        message: `${filtered.length} pacote(s) com preço encontrado(s) no catálogo comercial. Atenção: apresente também o portfólio completo da empresa se o usuário perguntou quais procedimentos atendemos.`,
+        data: {
+          portfolio_completo_empresa: k?.services_offered || null,
+          servicos_nao_atendidos: k?.services_not_offered || null,
+          pacotes_com_preco_cadastrado: filtered.map((p: any) => ({
+            nome: p.name,
+            categoria: p.category,
+            tipo: p.type,
+            areas: p.areas,
+            sessoes: p.sessions_count,
+            preco_tabela: p.anchor_price,
+            a_vista: p.cash_price,
+            parcelamento:
+              p.installment_text ||
+              (p.installment_value ? `12x de R$ ${Number(p.installment_value).toFixed(2)}` : null),
+            brinde: p.bonus_gift,
+            dica_venda: p.sales_pitch,
+          })),
+        },
       };
     },
   },
