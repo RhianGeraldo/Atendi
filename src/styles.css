@@ -54,8 +54,8 @@
   --radius: 0.625rem;
 
   /* Slate / blue SaaS palette */
-  --background: oklch(0.985 0.003 250);       /* #F8FAFC */
-  --foreground: oklch(0.205 0.04 260);        /* slate-900 */
+  --background: oklch(0.985 0.003 250); /* #F8FAFC */
+  --foreground: oklch(0.205 0.04 260); /* slate-900 */
 
   --card: oklch(1 0 0);
   --card-foreground: oklch(0.205 0.04 260);
@@ -63,7 +63,7 @@
   --popover: oklch(1 0 0);
   --popover-foreground: oklch(0.205 0.04 260);
 
-  --primary: oklch(0.555 0.22 264);           /* #2563EB blue-600 */
+  --primary: oklch(0.555 0.22 264); /* #2563EB blue-600 */
   --primary-foreground: oklch(0.985 0 0);
 
   --secondary: oklch(0.96 0.01 250);
@@ -96,7 +96,7 @@
   --chart-5: oklch(0.7 0.15 230);
 
   /* Sidebar dark slate */
-  --sidebar: oklch(0.21 0.035 260);                  /* #0F172A */
+  --sidebar: oklch(0.21 0.035 260); /* #0F172A */
   --sidebar-foreground: oklch(0.9 0.015 250);
   --sidebar-primary: oklch(0.555 0.22 264);
   --sidebar-primary-foreground: oklch(0.99 0 0);
@@ -126,7 +126,9 @@
 }
 
 @layer base {
-  * { border-color: var(--color-border); }
+  * {
+    border-color: var(--color-border);
+  }
   body {
     background-color: var(--color-background);
     color: var(--color-foreground);
@@ -136,7 +138,7 @@
 }
 
 /* Remove container retangular/borda padrão do Sonner por trás de toasts customizados */
-[data-sonner-toast][data-styled='false'],
+[data-sonner-toast][data-styled="false"],
 [data-sonner-toast]:has([data-message-notification-toast]),
 [data-sonner-toast].sonner-custom-toast {
   background: transparent !important;
@@ -146,4 +148,77 @@
   box-shadow: none !important;
   padding: 0 !important;
   border-radius: 0 !important;
+}
+
+/* Animações do Mascote Atendi Copilot */
+@keyframes copilot-float {
+  0%,
+  100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-4px);
+  }
+}
+
+@keyframes copilot-blink {
+  0%,
+  44%,
+  48%,
+  100% {
+    transform: scaleY(1);
+  }
+  46% {
+    transform: scaleY(0.12);
+  }
+}
+
+@keyframes copilot-wave {
+  0%,
+  100% {
+    transform: rotate(0deg);
+  }
+  25% {
+    transform: rotate(-18deg);
+  }
+  50% {
+    transform: rotate(12deg);
+  }
+  75% {
+    transform: rotate(-14deg);
+  }
+}
+
+@keyframes copilot-antenna-glow {
+  0%,
+  100% {
+    opacity: 0.75;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.18);
+  }
+}
+
+.animate-copilot-float {
+  animation: copilot-float 3.2s ease-in-out infinite;
+}
+
+.animate-copilot-blink {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: copilot-blink 4.5s ease-in-out infinite;
+}
+
+.animate-copilot-wave {
+  transform-box: fill-box;
+  transform-origin: 80% 70%;
+  animation: copilot-wave 0.9s ease-in-out infinite;
+}
+
+.animate-copilot-glow {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: copilot-antenna-glow 2.2s ease-in-out infinite;
 }

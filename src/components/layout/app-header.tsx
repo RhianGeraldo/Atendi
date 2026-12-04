@@ -18,6 +18,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/lib/auth-context";
 import { useActiveCompany } from "@/lib/active-company-context";
 import { useCopilot } from "@/hooks/use-copilot";
+import { CopilotMascot } from "@/components/copilot/copilot-mascot";
 import { format } from "date-fns";
 import { ptBR } from "date-fns/locale";
 import {
@@ -57,6 +58,7 @@ export function AppHeader({ onMobileMenuToggle }: { onMobileMenuToggle?: () => v
   const { profile } = useAuth();
   const { activeCompanyId } = useActiveCompany();
   const { toggleOpen } = useCopilot();
+  const [copilotHovered, setCopilotHovered] = useState(false);
 
   const { data: tasks } = useQuery({
     queryKey: ["pending-tasks-notifications", activeCompanyId, profile?.id],
@@ -200,15 +202,27 @@ export function AppHeader({ onMobileMenuToggle }: { onMobileMenuToggle?: () => v
           </button>
         )}
 
-        {/* Botão Copilot IA */}
+        {/* Botão Mascote Copilot IA */}
         <button
           onClick={toggleOpen}
-          title="Atendi Copilot IA (Ctrl + J)"
-          className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium bg-gradient-to-r from-primary/10 via-primary/15 to-emerald-500/10 text-primary border border-primary/20 hover:border-primary/40 hover:bg-primary/20 transition-all shadow-sm group"
+          onMouseEnter={() => setCopilotHovered(true)}
+          onMouseLeave={() => setCopilotHovered(false)}
+          title="Atendi Copilot IA — Tire dúvidas da empresa ou execute ações (Ctrl + J)"
+          className="relative flex items-center gap-2 rounded-full pl-1.5 pr-3 py-1 text-xs font-medium bg-gradient-to-r from-indigo-500/15 via-primary/15 to-emerald-500/15 text-foreground border border-primary/30 hover:border-primary/60 hover:from-indigo-500/25 hover:to-emerald-500/25 transition-all shadow-sm hover:shadow-md cursor-pointer group"
         >
-          <Sparkles className="h-3.5 w-3.5 text-primary group-hover:scale-110 transition-transform" />
-          <span className="hidden sm:inline font-semibold">Copilot</span>
-          <span className="hidden md:inline text-[10px] bg-primary/10 px-1 py-0.5 rounded text-muted-foreground font-mono">
+          <span className="relative flex items-center justify-center">
+            <CopilotMascot
+              size="xs"
+              mood={copilotHovered ? "happy" : "idle"}
+              waving={copilotHovered}
+              className="group-hover:scale-110 transition-transform"
+            />
+            <span className="absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full bg-emerald-500 ring-2 ring-card" />
+          </span>
+          <span className="hidden sm:inline font-semibold bg-gradient-to-r from-indigo-600 to-emerald-600 dark:from-indigo-400 dark:to-emerald-400 bg-clip-text text-transparent">
+            Copilot IA
+          </span>
+          <span className="hidden md:inline text-[10px] bg-background/80 border border-border/60 px-1.5 py-0.5 rounded-full text-muted-foreground font-mono">
             Ctrl+J
           </span>
         </button>

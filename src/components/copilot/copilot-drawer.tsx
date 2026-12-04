@@ -34,6 +34,7 @@ import { Textarea } from "@/components/ui/textarea";
 import TextareaAutosize from "react-textarea-autosize";
 import { cn } from "@/lib/utils";
 import { useCopilot } from "@/hooks/use-copilot";
+import { CopilotMascot, type CopilotMascotMood } from "./copilot-mascot";
 import { useAuth } from "@/lib/auth-context";
 import { useActiveCompany } from "@/lib/active-company-context";
 import { useUnit } from "@/lib/unit-context";
@@ -69,6 +70,11 @@ export function CopilotFloatingChat() {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [expandedActions, setExpandedActions] = useState<Record<string, boolean>>({});
   const [isExpanded, setIsExpanded] = useState(false);
+  const [launcherHovered, setLauncherHovered] = useState(false);
+  const [launcherHidden, setLauncherHidden] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    return localStorage.getItem("atendi_copilot_fab_hidden") === "true";
+  });
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -403,10 +409,83 @@ export function CopilotFloatingChat() {
 
   const isAdmin = profile?.role === "admin_company" || profile?.role === "super_admin";
   const isManager = profile?.role === "manager";
+  const firstName = profile?.name?.trim().split(/\s+/)[0] || "";
+  const isConversationsRoute = currentRoute.startsWith("/conversations");
 
-  // Não renderizar nada se o chat estiver fechado (abertura exclusivamente pelo botão no topo do cabeçalho ou Ctrl+J)
+  const activeMood: CopilotMascotMood =
+    isRecording || isTranscribing ? "listening" : sendMutation.isPending ? "thinking" : "idle";
+
+  const hideLauncher = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    setLauncherHidden(true);
+    if (typeof window !== "undefined") {
+      localStorage.setItem("atendi_copilot_fab_hidden", "true");
+    }
+    toast.info("Mascote ocultado. Você pode abrir o Copilot pelo topo ou Ctrl+J.");
+  };
+
+  // Quando fechado, exibe o bonequinho flutuante interativo (pode ser ocultado pelo usuário)
   if (!isOpen) {
-    return null;
+    if (launcherHidden) return null;
+
+    return (
+      <div
+        className={cn(
+          "fixed z-40 flex flex-col items-end gap-2 group",
+          isConversationsRoute ? "bottom-24 right-4" : "bottom-5 right-5",
+        )}
+      >
+        {/* Balão de fala amigável ao passar o mouse */}
+        <div
+          className={cn(
+            "pointer-events-none max-w-[230px] rounded-2xl rounded-br-sm border border-primary/25 bg-card/95 backdrop-blur-md px-3 py-2 text-xs shadow-lg transition-all duration-200",
+            launcherHovered
+              ? "opacity-100 translate-y-0 scale-100"
+              : "opacity-0 translate-y-1 scale-95",
+          )}
+        >
+          <p className="font-semibold text-foreground">
+            {firstName ? `Oi, ${firstName}! 👋` : "Oi! Posso ajudar? 👋"}
+          </p>
+          <p className="text-[11px] text-muted-foreground leading-snug mt-0.5">
+            Pergunte sobre campanhas, preços, regras da empresa ou funções do Atendi!
+          </p>
+        </div>
+
+        {/* Botão do Mascote Flutuante */}
+        <div className="relative">
+          <button
+            type="button"
+            onClick={hideLauncher}
+            title="Ocultar mascote flutuante (continue abrindo pelo topo ou Ctrl+J)"
+            className="absolute -top-1.5 -left-1.5 z-10 h-5 w-5 rounded-full bg-card border border-border text-muted-foreground hover:text-foreground hover:bg-muted flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity shadow-sm cursor-pointer"
+          >
+            <X className="h-3 w-3" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setIsOpen(true)}
+            onMouseEnter={() => setLauncherHovered(true)}
+            onMouseLeave={() => setLauncherHovered(false)}
+            aria-label="Abrir Atendi Copilot IA"
+            className="relative flex items-center justify-center h-16 w-16 rounded-full bg-gradient-to-br from-indigo-500/20 via-primary/20 to-emerald-500/25 border-2 border-primary/40 hover:border-primary shadow-xl hover:shadow-2xl hover:scale-105 active:scale-95 transition-all duration-200 backdrop-blur-md cursor-pointer"
+            style={{
+              boxShadow:
+                "0 10px 25px -5px rgba(79, 70, 229, 0.35), 0 0 18px rgba(16, 185, 129, 0.25)",
+            }}
+          >
+            <CopilotMascot
+              size="md"
+              floating
+              mood={launcherHovered ? "happy" : "idle"}
+              waving={launcherHovered}
+            />
+            <span className="absolute bottom-0.5 right-0.5 h-3.5 w-3.5 rounded-full bg-emerald-500 ring-2 ring-background animate-pulse" />
+          </button>
+        </div>
+      </div>
+    );
   }
 
   return (
@@ -427,8 +506,8 @@ export function CopilotFloatingChat() {
         {/* Header do Chat Flutuante */}
         <div className="p-3.5 border-b bg-card/80 backdrop-blur flex items-center justify-between select-none">
           <div className="flex items-center gap-2.5">
-            <div className="h-9 w-9 rounded-xl bg-gradient-to-br from-indigo-500 via-primary to-emerald-500 flex items-center justify-center text-white shadow-md shadow-primary/20 shrink-0">
-              <Bot className="h-5 w-5" />
+            <div className="h-10 w-10 rounded-xl bg-gradient-to-br from-indigo-500/15 via-primary/15 to-emerald-500/20 border border-primary/25 flex items-center justify-center shadow-sm shrink-0">
+              <CopilotMascot size="sm" mood={activeMood} waving={activeMood === "idle"} />
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
@@ -501,16 +580,18 @@ export function CopilotFloatingChat() {
         >
           {messages.length === 0 ? (
             <div className="flex flex-col items-center justify-center h-full text-center px-3 py-6">
-              <div className="h-12 w-12 rounded-2xl bg-primary/10 text-primary flex items-center justify-center mb-3">
-                <Sparkles className="h-6 w-6" />
+              <div className="mb-2">
+                <CopilotMascot size="lg" floating mood="happy" waving />
               </div>
               <h3 className="text-sm font-semibold text-foreground">
-                Como posso ajudar seu dia no Atendi?
+                {firstName
+                  ? `Oi, ${firstName}! Como posso te ajudar hoje?`
+                  : "Como posso ajudar seu dia no Atendi?"}
               </h3>
               <p className="text-[11px] text-muted-foreground max-w-xs mt-1 mb-5">
                 {isAdmin
-                  ? "Ajuste SLAs, configure etapas de funis, cadastre etiquetas ou consulte métricas globais."
-                  : "Consulte procedimentos no Playbook, crie tarefas de retorno ou movimente negócios no funil."}
+                  ? "Consulte a Base da Empresa, campanhas vigentes, métricas, ou peça para eu ajustar SLAs, etiquetas e funis."
+                  : "Pergunte sobre campanhas, preços, regras da empresa, como usar o sistema ou peça para criar tarefas e buscar contatos."}
               </p>
 
               {/* Sugestões de Prompts Rápidos */}
