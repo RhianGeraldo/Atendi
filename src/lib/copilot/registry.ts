@@ -10,6 +10,7 @@ import { conversationsActions } from "./actions/conversations";
 import { quickMessagesActions } from "./actions/quick-messages";
 import { intelligenceActions } from "./actions/intelligence";
 import { callsActions } from "./actions/calls";
+import { knowledgeActions } from "./actions/knowledge";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import {
   assertCompanyUnitAccess,
@@ -28,6 +29,7 @@ export const allCopilotActions: CopilotAction[] = [
   ...quickMessagesActions,
   ...intelligenceActions,
   ...callsActions,
+  ...knowledgeActions,
 ];
 
 const actionsByName = new Map<string, CopilotAction>();

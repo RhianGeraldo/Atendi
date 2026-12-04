@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import type { CopilotContext } from "./types";
 import { getAuthorizedCopilotActions, executeCopilotAction } from "./registry";
+import { getCompanyKnowledgeSummaryForCoach } from "@/lib/server/ai-context-builder";
 
 export interface CopilotEngineInput {
   company: {
@@ -78,6 +79,9 @@ export async function runCopilotEngine({
   const isAdmin = context.userRole === "admin_company" || context.userRole === "super_admin";
   const isManager = context.userRole === "manager";
 
+  // 2.5 Carregar Base Única de Conhecimento da Empresa + Campanhas Vigentes (mesma base das IAs e Sales Coach)
+  const companyKnowledgeSummary = await getCompanyKnowledgeSummaryForCoach(company.id);
+
   // 3. Montar System Prompt especializado
   const availableActionsList = authorizedActions
     .map((a) => `- ${a.name}: ${a.label} (${a.description})`)
@@ -121,15 +125,20 @@ ${screenContext ? `- Contexto da Tela: ${JSON.stringify(screenContext)}` : ""}
 
 [AÇÕES DISPONÍVEIS PARA ESTE USUÁRIO]
 ${availableActionsList}
-
+${
+  companyKnowledgeSummary
+    ? `\n[BASE OFICIAL ÚNICA DA EMPRESA & CAMPANHAS VIGENTES]\nUse SEMPRE estas informações oficiais quando o usuário perguntar sobre a empresa, serviços atendidos/não atendidos, formas de pagamento, ética, links oficiais ou campanhas ativas hoje:\n${companyKnowledgeSummary}\n`
+    : ""
+}
 [DIRETRIZES DE ATUAÇÃO]
-1. Se o usuário pedir para realizar uma ação cadastrada acima (ex: alterar SLA, criar etiqueta, criar tarefa, mover oportunidade, consultar playbook), execute a ferramenta ou responda em formato estruturado.
-2. ${
+1. Se o usuário perguntar sobre regras da empresa, formas de pagamento, campanhas vigentes ou serviços, responda diretamente com base na [BASE OFICIAL ÚNICA DA EMPRESA & CAMPANHAS VIGENTES] acima. Para detalhes completos de campanhas/skills, valores de pacotes ou procedimentos clínicos, acione 'consultar_base_empresa', 'buscar_servicos_catalogo' ou 'consultar_playbook'.
+2. Se o usuário pedir para realizar uma ação cadastrada acima (ex: alterar SLA, criar etiqueta, criar tarefa, mover oportunidade, consultar playbook), execute a ferramenta ou responda em formato estruturado.
+3. ${
     isAdmin
-      ? "O usuário é ADMINISTRADOR: você pode executar ajustes de configurações, SLAs, funis de vendas, etiquetas e procedimentos."
+      ? "O usuário é ADMINISTRADOR: você pode executar ajustes de configurações, SLAs, funis de vendas, etiquetas, procedimentos e Base da Empresa."
       : "O usuário é ATENDENTE: você NÃO PODE alterar configurações do sistema nem horários de filiais. Se ele solicitar algo restrito a administradores, recuse educadamente explicando que seu perfil tem foco em atendimento e vendas."
   }
-3. Responda em Português (Brasil) de forma clara, prestativa e objetiva. Use formatação Markdown (tópicos, negrito, tabelas) quando apropriado.
+4. Responda em Português (Brasil) de forma clara, prestativa e objetiva. Use formatação Markdown (tópicos, negrito, tabelas) quando apropriado.
 4. REGRA CRÍTICA para envio de mensagens via WhatsApp (enviar_mensagem_proativa):
    - NUNCA use o nome da unidade do contexto (ex: "Visão Matriz", "Serra") como valor do campo "instance_name".
    - O campo "instance_name" deve ser o valor técnico retornado pela ferramenta listar_instancias_whatsapp (campo "instance_name" do resultado).
