@@ -1,9 +1,11 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import type { CopilotContext } from "./types";
 import {
-  getAuthorizedCopilotActions,
+  DIRECT_COPILOT_TOOL_NAMES,
+  buildCopilotCapabilityMap,
   executeCopilotAction,
-  selectRelevantCopilotActions,
+  getAuthorizedCopilotActions,
+  searchAuthorizedCopilotTools,
 } from "./registry";
 import { getCompanyKnowledgeSummaryForCoach } from "@/lib/server/ai-context-builder";
 
@@ -77,18 +79,10 @@ export async function runCopilotEngine({
     modelName = aiSettings.active_chatbot_model || "openai/gpt-4o-mini";
   }
 
-  // 2. Obter ações autorizadas e filtrar contextualmente (Progressive Tool Loading — evita enviar ~80 tools de uma vez)
+  // 2. Obter ações autorizadas + mapa compacto de capacidades (Progressive Tool Discovery: sempre 6 tools fixas!)
   const authorizedActions = getAuthorizedCopilotActions(context);
-  const recentUserText = messages
-    .filter((m) => m.role === "user")
-    .slice(-2)
-    .map((m) => m.content)
-    .join(" ");
-  const selectedActions = selectRelevantCopilotActions(
-    authorizedActions,
-    currentRoute,
-    recentUserText,
-  );
+  const directActions = authorizedActions.filter((a) => DIRECT_COPILOT_TOOL_NAMES.has(a.name));
+  const capabilityMap = buildCopilotCapabilityMap(authorizedActions);
 
   const isAdmin = context.userRole === "admin_company" || context.userRole === "super_admin";
   const isManager = context.userRole === "manager";
@@ -136,6 +130,12 @@ Você auxilia colaboradores e gestores sobre a empresa, sobre como usar as funç
 - Menus Permitidos: ${context.allowedMenus.join(", ")}
 ${currentRoute ? `- Tela Atual no Sistema: ${currentRoute}` : ""}
 ${screenContext ? `- Contexto da Tela: ${JSON.stringify(screenContext)}` : ""}
+[CAPACIDADES DISPONÍVEIS PARA ESTE USUÁRIO]
+Ferramentas diretas (chame imediatamente quando precisar):
+- consultar_base_empresa, buscar_servicos_catalogo, consultar_playbook, consultar_ajuda_sistema
+
+Categorias operacionais sob demanda (chame 'buscar_ferramentas' para obter o nome e parâmetros exatos, e depois 'executar_ferramenta'):
+${capabilityMap || "- Nenhuma ação operacional adicional liberada para este perfil."}
 ${
   companyKnowledgeSummary
     ? `\n[BASE OFICIAL ÚNICA DA EMPRESA & CAMPANHAS VIGENTES]\nUse SEMPRE estas informações oficiais quando o usuário perguntar sobre a empresa, serviços atendidos/não atendidos, formas de pagamento, ética, links oficiais ou campanhas ativas hoje:\n${companyKnowledgeSummary}\n`
@@ -144,7 +144,7 @@ ${
 [DIRETRIZES DE ATUAÇÃO]
 1. CONHECIMENTO DA EMPRESA: Responda dúvidas sobre regras da empresa, formas de pagamento, campanhas vigentes ou serviços usando a [BASE OFICIAL ÚNICA DA EMPRESA & CAMPANHAS VIGENTES]. Para detalhes completos de campanhas/skills, valores de pacotes ou procedimentos clínicos, acione 'consultar_base_empresa', 'buscar_servicos_catalogo' ou 'consultar_playbook'.
 2. AJUDA SOBRE O SISTEMA ATENDI: Quando o usuário perguntar "onde fica", "como faço" ou "como funciona" algum recurso da plataforma, acione 'consultar_ajuda_sistema' para dar o passo a passo oficial respeitando os menus permitidos do perfil dele.
-3. AÇÕES NATIVAS (TOOLS): Sempre que o usuário pedir uma ação (criar tarefa, buscar contato, mover oportunidade, alterar configuração, enviar mensagem), chame diretamente a ferramenta correspondente em vez de apenas explicar.
+3. FLUXO PARA AÇÕES OPERACIONAIS (PROGRESSIVE DISCLOSURE): Quando o usuário pedir uma ação em qualquer categoria listada acima (ex.: criar tarefa, buscar contato, enviar WhatsApp, mover oportunidade, alterar SLA, criar etiqueta), chame PRIMEIRO 'buscar_ferramentas' passando o termo ou categoria (ex.: 'tarefas', 'contatos', 'conversas', 'crm', 'configuracoes') e em seguida execute com 'executar_ferramenta'. Nunca invente nomes de ferramentas sem consultar.
 4. ${
     isAdmin
       ? "O usuário é ADMINISTRADOR: você pode executar ajustes de configurações, SLAs, funis de vendas, etiquetas, procedimentos e Base da Empresa."
@@ -170,15 +170,58 @@ ${
    - "Rian", "Rhian" e "Ryan" referem-se ao mesmo nome em português. Se buscar um e não encontrar, busque os outros.
    - Quando tiver o número de telefone, passe-o SEMPRE no campo "telefone". Nunca passe número de telefone no campo "contato_id" (que espera UUID).`;
 
-  // Mapear apenas as ações relevantes selecionadas para o formato de ferramentas padrão
-  const toolsPayload = selectedActions.map((action) => ({
-    type: "function",
-    function: {
-      name: action.name,
-      description: `${action.label}: ${action.description}`,
-      parameters: action.parameters,
+  // Apenas 6 tools fixas: 4 de consulta direta + 2 meta-tools (buscar_ferramentas + executar_ferramenta)
+  const toolsPayload: any[] = [
+    ...directActions.map((action) => ({
+      type: "function",
+      function: {
+        name: action.name,
+        description: `${action.label}: ${action.description}`,
+        parameters: action.parameters,
+      },
+    })),
+    {
+      type: "function",
+      function: {
+        name: "buscar_ferramentas",
+        description:
+          "Descobre sob demanda as ferramentas operacionais autorizadas para este usuário (nome exato e parâmetros). Use antes de 'executar_ferramenta'.",
+        parameters: {
+          type: "object",
+          properties: {
+            termo_ou_categoria: {
+              type: "string",
+              description:
+                "Categoria ('conversas', 'contatos', 'crm', 'tarefas', 'mensagens_rapidas', 'relatorios', 'ligacoes', 'configuracoes') ou palavra-chave da ação (ex: 'criar tarefa', 'etiqueta', 'whatsapp', 'sla').",
+            },
+          },
+          required: ["termo_ou_categoria"],
+        },
+      },
     },
-  }));
+    {
+      type: "function",
+      function: {
+        name: "executar_ferramenta",
+        description:
+          "Executa uma ferramenta operacional descoberta via 'buscar_ferramentas' respeitando todas as permissões do usuário.",
+        parameters: {
+          type: "object",
+          properties: {
+            nome: {
+              type: "string",
+              description: "Nome técnico exato da ferramenta retornado por 'buscar_ferramentas'.",
+            },
+            parametros: {
+              type: "object",
+              description: "Objeto JSON com os parâmetros exigidos pela ferramenta.",
+            },
+          },
+          required: ["nome"],
+        },
+      },
+    },
+  ];
 
   const executedActions: CopilotEngineOutput["executedActions"] = [];
 
@@ -189,7 +232,7 @@ ${
 
   try {
     let turns = 0;
-    const maxTurns = 6;
+    const maxTurns = 8;
     let finalContent = "";
 
     while (turns < maxTurns) {
@@ -278,21 +321,60 @@ ${
             parsedParams = {};
           }
 
-          // Executar ação nativa no sistema
-          const actionResult = await executeCopilotAction(actionName, parsedParams, context);
+          // Executar meta-tool ou ação direta no sistema
+          if (actionName === "buscar_ferramentas") {
+            const termo = String((parsedParams as any).termo_ou_categoria || "");
+            const found = searchAuthorizedCopilotTools(authorizedActions, termo);
+            conversationHistory.push({
+              role: "tool",
+              tool_call_id: toolCall.id,
+              content: JSON.stringify({
+                encontradas: found.length,
+                ferramentas: found,
+                dica:
+                  found.length > 0
+                    ? "Chame 'executar_ferramenta' passando { nome, parametros }."
+                    : "Nenhuma ferramenta encontrada com esse termo. Tente usar o nome de uma categoria: conversas, contatos, crm, tarefas, mensagens_rapidas, relatorios, ligacoes, configuracoes.",
+              }),
+            });
+          } else if (actionName === "executar_ferramenta") {
+            const innerName = String((parsedParams as any).nome || "").trim();
+            const innerParams =
+              (parsedParams as any).parametros &&
+              typeof (parsedParams as any).parametros === "object"
+                ? (parsedParams as any).parametros
+                : {};
 
-          executedActions.push({
-            tool: actionName,
-            args: parsedParams,
-            success: actionResult.success,
-            resultSummary: actionResult.message,
-          });
+            const actionResult = await executeCopilotAction(innerName, innerParams, context);
 
-          conversationHistory.push({
-            role: "tool",
-            tool_call_id: toolCall.id,
-            content: JSON.stringify(actionResult),
-          });
+            executedActions.push({
+              tool: innerName || "executar_ferramenta",
+              args: innerParams,
+              success: actionResult.success,
+              resultSummary: actionResult.message,
+            });
+
+            conversationHistory.push({
+              role: "tool",
+              tool_call_id: toolCall.id,
+              content: JSON.stringify(actionResult),
+            });
+          } else {
+            const actionResult = await executeCopilotAction(actionName, parsedParams, context);
+
+            executedActions.push({
+              tool: actionName,
+              args: parsedParams,
+              success: actionResult.success,
+              resultSummary: actionResult.message,
+            });
+
+            conversationHistory.push({
+              role: "tool",
+              tool_call_id: toolCall.id,
+              content: JSON.stringify(actionResult),
+            });
+          }
         }
       } else {
         // Resposta textual final

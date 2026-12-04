@@ -34,111 +34,176 @@ export const allCopilotActions: CopilotAction[] = [
   ...systemHelpActions,
 ];
 
-const ACTION_GROUPS = {
-  core: new Set([
-    ...knowledgeActions.map((a) => a.name),
-    ...playbookActions.map((a) => a.name),
-    ...systemHelpActions.map((a) => a.name),
-    ...tasksActions.map((a) => a.name),
-  ]),
-  contacts: new Set(contactsActions.map((a) => a.name)),
-  conversations: new Set(conversationsActions.map((a) => a.name)),
-  quickMessages: new Set(quickMessagesActions.map((a) => a.name)),
-  crm: new Set(crmActions.map((a) => a.name)),
-  settings: new Set(settingsActions.map((a) => a.name)),
-  analytics: new Set(analyticsActions.map((a) => a.name)),
-  intelligence: new Set(intelligenceActions.map((a) => a.name)),
-  calls: new Set(callsActions.map((a) => a.name)),
-};
+const ACTION_CATEGORY_META: Array<{
+  key: string;
+  label: string;
+  summary: string;
+  names: Set<string>;
+}> = [
+  {
+    key: "conversas",
+    label: "Conversas & WhatsApp",
+    summary:
+      "listar/ler conversas, enviar WhatsApp proativo, transferir, encerrar, notas internas e instâncias",
+    names: new Set(conversationsActions.map((a) => a.name)),
+  },
+  {
+    key: "contatos",
+    label: "Contatos",
+    summary: "buscar, criar, atualizar contatos, gerenciar etiquetas e origens",
+    names: new Set(contactsActions.map((a) => a.name)),
+  },
+  {
+    key: "crm",
+    label: "Funil / CRM",
+    summary: "listar funis e etapas, criar, mover e atualizar oportunidades",
+    names: new Set(crmActions.map((a) => a.name)),
+  },
+  {
+    key: "tarefas",
+    label: "Tarefas & Lembretes",
+    summary: "listar, criar e concluir tarefas e lembretes de retorno",
+    names: new Set(tasksActions.map((a) => a.name)),
+  },
+  {
+    key: "mensagens_rapidas",
+    label: "Mensagens Rápidas",
+    summary: "listar, criar, editar e excluir templates de mensagens rápidas",
+    names: new Set(quickMessagesActions.map((a) => a.name)),
+  },
+  {
+    key: "relatorios",
+    label: "Métricas & Inteligência",
+    summary: "resumo do dashboard, taxa de conversão, desempenho e análises",
+    names: new Set([
+      ...analyticsActions.map((a) => a.name),
+      ...intelligenceActions.map((a) => a.name),
+    ]),
+  },
+  {
+    key: "ligacoes",
+    label: "Ligações / Chamadas",
+    summary: "listar chamadas e consultar transcrições de ligações",
+    names: new Set(callsActions.map((a) => a.name)),
+  },
+  {
+    key: "configuracoes",
+    label: "Configurações & Base da Empresa",
+    summary:
+      "SLA, etiquetas, motivos de encerramento, equipe, unidades, atualizar Base da Empresa e criar campanhas/skills",
+    names: new Set([
+      ...settingsActions.map((a) => a.name),
+      "atualizar_base_empresa",
+      "salvar_campanha_skill_empresa",
+      "salvar_procedimento_playbook",
+    ]),
+  },
+];
 
-/**
- * Roteamento contextual de tools (Progressive Tool Loading):
- * Reduz o envio de ~80 schemas para apenas ~15-30 ferramentas relevantes à tela e à intenção,
- * mantendo latência baixa e alta precisão na escolha das tools (igual às IAs de atendimento).
- */
-export function selectRelevantCopilotActions(
-  authorizedActions: CopilotAction[],
-  currentRoute?: string,
-  recentUserText?: string,
-): CopilotAction[] {
-  const route = (currentRoute || "").toLowerCase();
-  const text = (recentUserText || "")
+export const DIRECT_COPILOT_TOOL_NAMES = new Set<string>([
+  "consultar_base_empresa",
+  "buscar_servicos_catalogo",
+  "consultar_playbook",
+  "consultar_ajuda_sistema",
+]);
+
+function normalizeSearch(value: string): string {
+  return value
     .toLowerCase()
     .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "");
+    .replace(/[\u0300-\u036f]/g, "")
+    .trim();
+}
 
-  const selectedGroups = new Set<keyof typeof ACTION_GROUPS>(["core"]);
+/**
+ * Gera um mapa compacto (1 linha por categoria) apenas com as capacidades
+ * que o usuário autenticado tem permissão para executar.
+ */
+export function buildCopilotCapabilityMap(authorizedActions: CopilotAction[]): string {
+  const authorizedNames = new Set(authorizedActions.map((a) => a.name));
+  const lines: string[] = [];
 
-  // 1. Por rota atual
-  if (route.startsWith("/conversations")) {
-    selectedGroups.add("conversations");
-    selectedGroups.add("contacts");
-    selectedGroups.add("quickMessages");
-  } else if (route.startsWith("/pipeline")) {
-    selectedGroups.add("crm");
-    selectedGroups.add("contacts");
-  } else if (route.startsWith("/contacts")) {
-    selectedGroups.add("contacts");
-    selectedGroups.add("conversations");
-  } else if (route.startsWith("/settings")) {
-    selectedGroups.add("settings");
-    selectedGroups.add("quickMessages");
-  } else if (route.startsWith("/reports") || route.startsWith("/dashboard")) {
-    selectedGroups.add("analytics");
-    selectedGroups.add("intelligence");
-  } else if (route.startsWith("/calls")) {
-    selectedGroups.add("calls");
-    selectedGroups.add("contacts");
-  }
-
-  // 2. Por palavras-chave da intenção do usuário (permite executar qualquer ação de qualquer tela)
-  if (
-    /whatsapp|mensagem|conversa|chat|enviar|dispar|instancia|canal|transferir|encerrar|atendimento/.test(
-      text,
-    )
-  ) {
-    selectedGroups.add("conversations");
-    selectedGroups.add("contacts");
-  }
-  if (/contato|cliente|telefone|numero|ddd|lead|cadastro|buscar/.test(text)) {
-    selectedGroups.add("contacts");
-  }
-  if (/mensagem rapida|template|atalho|\//.test(text)) {
-    selectedGroups.add("quickMessages");
-  }
-  if (/funil|pipeline|crm|oportunidade|etapa|proposta|venda|ganho|perdido|negocio/.test(text)) {
-    selectedGroups.add("crm");
-    selectedGroups.add("contacts");
-  }
-  if (
-    /configur|sla|etiqueta|motivo|usuario|equipe|departamento|horario|unidade|filial|agente|ia/.test(
-      text,
-    )
-  ) {
-    selectedGroups.add("settings");
-  }
-  if (
-    /metrica|relatorio|resumo|conversao|taxa|desempenho|ranking|estatistica|quantos|quantas|hoje|semana|mes/.test(
-      text,
-    )
-  ) {
-    selectedGroups.add("analytics");
-    selectedGroups.add("intelligence");
-  }
-  if (/ligacao|chamada|telefone|call|wavoip|atendicalls|discador/.test(text)) {
-    selectedGroups.add("calls");
-    selectedGroups.add("contacts");
-  }
-
-  const allowedNames = new Set<string>();
-  for (const group of selectedGroups) {
-    for (const name of ACTION_GROUPS[group]) {
-      allowedNames.add(name);
+  for (const cat of ACTION_CATEGORY_META) {
+    const count = [...cat.names].filter((n) => authorizedNames.has(n)).length;
+    if (count > 0) {
+      lines.push(`- ${cat.key} (${cat.label} — ${count} ações): ${cat.summary}`);
     }
   }
 
-  const filtered = authorizedActions.filter((a) => allowedNames.has(a.name));
-  return filtered.length > 0 ? filtered : authorizedActions;
+  return lines.join("\n");
+}
+
+/**
+ * Busca ferramentas autorizadas sob demanda (Progressive Tool Discovery),
+ * retornando apenas os schemas necessários para a tarefa solicitada.
+ */
+export function searchAuthorizedCopilotTools(
+  authorizedActions: CopilotAction[],
+  queryOrCategory: string,
+  limit = 6,
+): Array<{
+  nome: string;
+  titulo: string;
+  descricao: string;
+  parametros: any;
+}> {
+  const pool = authorizedActions.filter((a) => !DIRECT_COPILOT_TOOL_NAMES.has(a.name));
+  const term = normalizeSearch(queryOrCategory || "");
+
+  if (!term) {
+    return pool.slice(0, limit).map((a) => ({
+      nome: a.name,
+      titulo: a.label,
+      descricao: a.description,
+      parametros: a.parameters,
+    }));
+  }
+
+  // 1. Match direto por categoria
+  const matchedCat = ACTION_CATEGORY_META.find(
+    (c) => normalizeSearch(c.key) === term || normalizeSearch(c.label).includes(term),
+  );
+  if (matchedCat) {
+    const catTools = pool.filter((a) => matchedCat.names.has(a.name));
+    if (catTools.length > 0) {
+      return catTools.slice(0, Math.max(limit, 10)).map((a) => ({
+        nome: a.name,
+        titulo: a.label,
+        descricao: a.description,
+        parametros: a.parameters,
+      }));
+    }
+  }
+
+  // 2. Busca por relevância em nome, título, descrição e parâmetros
+  const tokens = term.split(/\s+/).filter((t) => t.length >= 2);
+  const scored = pool
+    .map((a) => {
+      const nameNorm = normalizeSearch(a.name.replace(/_/g, " "));
+      const labelNorm = normalizeSearch(a.label);
+      const descNorm = normalizeSearch(a.description);
+      const hay = `${nameNorm} ${labelNorm} ${descNorm}`;
+      let score = 0;
+      if (nameNorm.includes(term)) score += 12;
+      if (labelNorm.includes(term)) score += 10;
+      if (descNorm.includes(term)) score += 6;
+      for (const tok of tokens) {
+        if (nameNorm.includes(tok)) score += 5;
+        else if (labelNorm.includes(tok)) score += 4;
+        else if (descNorm.includes(tok)) score += 2;
+      }
+      return { action: a, score };
+    })
+    .filter((x) => x.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit);
+
+  return scored.map(({ action: a }) => ({
+    nome: a.name,
+    titulo: a.label,
+    descricao: a.description,
+    parametros: a.parameters,
+  }));
 }
 
 const actionsByName = new Map<string, CopilotAction>();
