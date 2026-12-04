@@ -529,11 +529,13 @@ async function processarMensagem(
     }
 
     // Resolução inteligente e hierárquica do Agente de IA para a instância/conversa
+    // Ao reabrir uma conversa resolvida, reinicia pelo agente de entrada da instância (ex: SDR)
+    const isReopeningResolved = activeConv.status === "resolved" && !isFromMe;
     const resolution = await resolveAiAgentForConversation({
       companyId,
       instanceId: instance.id,
       unitId,
-      currentAgentId: activeConv.ai_agent_id,
+      currentAgentId: isReopeningResolved ? null : activeConv.ai_agent_id,
     });
     const resolvedAgentId = resolution.agent?.id ?? null;
 

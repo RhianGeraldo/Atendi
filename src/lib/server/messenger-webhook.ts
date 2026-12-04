@@ -254,12 +254,12 @@ async function processIncomingMessage(params: any) {
       .limit(1)
       .maybeSingle();
 
-    // Resolução inteligente e hierárquica do agente de IA
+    // Resolução inteligente e hierárquica do agente de IA (nova sessão começa pelo agente de entrada)
     const resolution = await resolveAiAgentForConversation({
       companyId,
       instanceId,
       unitId,
-      currentAgentId: resolvedConv?.ai_agent_id,
+      currentAgentId: null,
     });
 
     const defaultAgentId = resolution.agent?.id ?? null;

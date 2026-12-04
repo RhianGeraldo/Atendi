@@ -308,6 +308,41 @@ async function resolveStageId(
 }
 
 /**
+ * Detecta delegação para colega de IA via tag legada ou fallback semântico no texto
+ */
+function detectColleagueTransferFromText(
+  text: string | null | undefined,
+  colleagues: any[],
+): string | null {
+  if (!text || !colleagues || colleagues.length === 0) return null;
+
+  const tagMatch = text.match(/\[TRANSFERIR_?AGENTE:\s*(.*?)\]/i);
+  if (tagMatch && tagMatch[1]?.trim()) {
+    return tagMatch[1].trim();
+  }
+
+  for (const c of colleagues) {
+    const escapedFull = c.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const colleagueFirstName = c.name.split(/\s+/)[0];
+    const escapedFirst = colleagueFirstName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const nameGroup =
+      escapedFirst && escapedFirst.toLowerCase() !== escapedFull.toLowerCase()
+        ? `${escapedFull}|${escapedFirst}`
+        : escapedFull;
+
+    const pattern = new RegExp(
+      `(?:(?:vou|estou|j[áa]\\s+estou)\\s+(?:te\\s+|lhe\\s+)?)?(?:transferir|transferindo|passar|passando|encaminhar|encaminhando|chamar|chamando|direcionar|direcionando)(?:\\s+(?:voc[eê]|o\\s+atendimento|a\\s+conversa))?(?:\\s+(?:para|pra))?\\s+(?:a\\s+|o\\s+)?(?:noss[ao]\\s+[^.,!?;\\n]{0,40}?\\s+)?(${nameGroup})\\b`,
+      "i",
+    );
+    if (pattern.test(text)) {
+      return c.name;
+    }
+  }
+
+  return null;
+}
+
+/**
  * Resolve o colega de IA por UUID ou nome
  */
 function resolveColleagueAgentId(
@@ -367,9 +402,9 @@ async function resolveDepartmentId(
 
 /**
  * Resolução inteligente e hierárquica do Agente de IA para uma conversa:
- * 1. Prioridade 1: Agente ativo vinculado diretamente à instância/canal (instance_id)
- * 2. Prioridade 2: Agente atual da conversa (se ainda estiver ativo e válido)
- * 3. Prioridade 3: Agente ativo vinculado à unidade física (unit_id)
+ * 1. Prioridade 1: Agente atual da conversa (preserva delegação multi-agente ou escolha manual enquanto estiver ativo)
+ * 2. Prioridade 2: Agente ativo vinculado diretamente à instância/canal (instance_id), priorizando is_main_agent e active_by_default
+ * 3. Prioridade 3: Agente ativo vinculado à unidade física (unit_id), priorizando is_main_agent e active_by_default
  * 4. Prioridade 4: Agente Principal ativo da empresa (is_main_agent = true)
  * 5. Prioridade 5: Agente ativo por padrão (active_by_default = true)
  * 6. Fallback final: Primeiro agente ativo disponível na empresa
@@ -388,26 +423,7 @@ export async function resolveAiAgentForConversation({
   agent: { id: string; name: string; is_main_agent: boolean; active_by_default: boolean } | null;
   aiActive: boolean;
 }> {
-  // 1. Prioridade 1: Agente ativo vinculado especificamente a este canal/instância
-  if (instanceId) {
-    const { data: instanceAgent } = await supabaseAdmin
-      .from("ai_agents")
-      .select("id, name, is_main_agent, active_by_default, is_active")
-      .eq("company_id", companyId)
-      .eq("instance_id", instanceId)
-      .eq("is_active", true)
-      .limit(1)
-      .maybeSingle();
-
-    if (instanceAgent) {
-      return {
-        agent: instanceAgent,
-        aiActive: true, // Se há um agente dedicado para este canal, ele deve atender ativamente!
-      };
-    }
-  }
-
-  // 2. Prioridade 2: Se a conversa já possui um agente (ex: delegação multi-agente em andamento), verificar se ainda está ativo
+  // 1. Prioridade 1: Se a conversa já possui um agente (ex: delegação multi-agente em andamento), preservar enquanto estiver ativo
   if (currentAgentId) {
     const { data: currentAgent } = await supabaseAdmin
       .from("ai_agents")
@@ -425,18 +441,41 @@ export async function resolveAiAgentForConversation({
     }
   }
 
+  // 2. Prioridade 2: Agente ativo vinculado especificamente a este canal/instância
+  // Ordena por is_main_agent DESC e active_by_default DESC para escolher sempre o agente de entrada (ex: SDR)
+  if (instanceId) {
+    const { data: instanceAgents } = await supabaseAdmin
+      .from("ai_agents")
+      .select("id, name, is_main_agent, active_by_default, is_active")
+      .eq("company_id", companyId)
+      .eq("instance_id", instanceId)
+      .eq("is_active", true)
+      .order("is_main_agent", { ascending: false })
+      .order("active_by_default", { ascending: false })
+      .limit(1);
+
+    if (instanceAgents && instanceAgents.length > 0) {
+      return {
+        agent: instanceAgents[0],
+        aiActive: true, // Se há um agente dedicado para este canal, ele deve atender ativamente!
+      };
+    }
+  }
+
   // 3. Prioridade 3: Agente ativo vinculado à unidade física
   if (unitId) {
-    const { data: unitAgent } = await supabaseAdmin
+    const { data: unitAgents } = await supabaseAdmin
       .from("ai_agents")
       .select("id, name, is_main_agent, active_by_default, is_active")
       .eq("company_id", companyId)
       .eq("unit_id", unitId)
       .eq("is_active", true)
-      .limit(1)
-      .maybeSingle();
+      .order("is_main_agent", { ascending: false })
+      .order("active_by_default", { ascending: false })
+      .limit(1);
 
-    if (unitAgent) {
+    if (unitAgents && unitAgents.length > 0) {
+      const unitAgent = unitAgents[0];
       return {
         agent: unitAgent,
         aiActive: unitAgent.active_by_default ?? true,
@@ -966,8 +1005,18 @@ export async function generateAndSendAiResponse(conversationId: string, companyI
         }
 
         if (msg.sender_type === "agent") {
-          const match = content.match(/^\*?.+?\*?:\s*([\s\S]*)$/);
-          if (match) content = match[1];
+          const match =
+            content.match(/^\*([^*\n:]{1,40})\*:\s*([\s\S]*)$/) ||
+            content.match(/^([A-Za-zÀ-ÿ0-9 _.-]{1,40}):\n([\s\S]*)$/);
+          if (match) {
+            const speakerName = match[1].trim();
+            const body = match[2];
+            const isSameAgent =
+              agent.name && speakerName.toLowerCase() === String(agent.name).trim().toLowerCase();
+            content = isSameAgent
+              ? body
+              : `[Mensagem anterior enviada por ${speakerName}]: ${body}`;
+          }
 
           // Evita que o modelo leia usernames antigos em mensagens passadas do histórico
           if (instagramUsername) {
@@ -1613,25 +1662,12 @@ export async function generateAndSendAiResponse(conversationId: string, companyI
     }
 
     if (!transferAgentInput) {
-      const transferAgentMatch = cleanResponse.match(/\[TRANSFERIR_?AGENTE:\s*(.*?)\]/i);
-      if (transferAgentMatch) {
-        transferAgentInput = transferAgentMatch[1].trim();
-      } else if (colleagues && colleagues.length > 0) {
-        // Fallback semântico: se a IA escreveu no texto que está transferindo para um colega disponível
-        for (const c of colleagues) {
-          const colleagueFirstName = c.name.split(/\s+/)[0];
-          const pattern = new RegExp(
-            `(?:vou\\s+transferir|transferindo|passando|vou\\s+passar)(?:\\s+voc[eê])?\\s+para\\s+(?:a\\s+|o\\s+)?(?:noss[ao]\\s+.*?\\s+)?(${c.name}|${colleagueFirstName})\\b`,
-            "i",
-          );
-          if (pattern.test(cleanResponse)) {
-            console.log(
-              `[ai-generator] Semantic fallback detected transfer to colleague: ${c.name}`,
-            );
-            transferAgentInput = c.name;
-            break;
-          }
-        }
+      const detectedColleague = detectColleagueTransferFromText(cleanResponse, colleagues);
+      if (detectedColleague) {
+        console.log(
+          `[ai-generator] Fallback detected transfer to colleague: ${detectedColleague}`,
+        );
+        transferAgentInput = detectedColleague;
       }
     }
 
@@ -2880,6 +2916,15 @@ export async function generateAndSendAiResponse(conversationId: string, companyI
           const followUpJson = await followUpRes.json();
           const followUpRaw = followUpJson.choices?.[0]?.message?.content || "";
           cleanResponse = sanitizeCustomerFacingText(followUpRaw);
+          if (!transferAgentInput) {
+            const detectedColleague = detectColleagueTransferFromText(followUpRaw, colleagues);
+            if (detectedColleague) {
+              console.log(
+                `[ai-generator] Turn 2 fallback detected transfer to colleague: ${detectedColleague}`,
+              );
+              transferAgentInput = detectedColleague;
+            }
+          }
           console.log(`[ai-generator] Turn 2 successfully generated customer response.`);
         } else {
           const errBody = await followUpRes.text();
@@ -3011,7 +3056,7 @@ export async function generateAndSendAiResponse(conversationId: string, companyI
 
           if (insertedMsg) {
             const { enqueueAiMessage } = await import("./ai-queue");
-            enqueueAiMessage(conversationId, insertedMsg.id, effectiveCompanyId);
+            await enqueueAiMessage(conversationId, insertedMsg.id, effectiveCompanyId);
           }
         }
       }
