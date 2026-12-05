@@ -120,6 +120,20 @@ const NUDGE_CATEGORY_STYLE: Record<
     iconBgClass: "bg-sky-500/15 text-sky-600 dark:text-sky-400",
     Icon: CheckSquare,
   },
+  radar: {
+    badge: "Radar de Risco",
+    stripeClass: "border-l-red-500 border-red-500/35 bg-red-500/[0.05]",
+    badgeClass: "bg-red-500/15 text-red-700 dark:text-red-400 border-red-500/35",
+    iconBgClass: "bg-red-500/15 text-red-600 dark:text-red-400",
+    Icon: AlertTriangle,
+  },
+  ticket: {
+    badge: "Chamado",
+    stripeClass: "border-l-violet-500 border-violet-500/30 bg-violet-500/[0.04]",
+    badgeClass: "bg-violet-500/15 text-violet-700 dark:text-violet-400 border-violet-500/30",
+    iconBgClass: "bg-violet-500/15 text-violet-600 dark:text-violet-400",
+    Icon: ShieldCheck,
+  },
 };
 
 function formatBubbleTime(ts: number): string {
@@ -454,6 +468,7 @@ export function CopilotFloatingChat() {
   const checklistPercent =
     checklistTotal > 0 ? Math.round((checklistDone / checklistTotal) * 100) : 0;
   const allChecklistDone = checklistTotal > 0 && checklistPending === 0;
+  const userDream = proactiveData?.userDream || null;
 
   const availableNudges = useMemo(
     () =>
@@ -478,6 +493,9 @@ export function CopilotFloatingChat() {
   }, []);
 
   const motivationalQuote = useMemo(() => {
+    if (userDream?.title) {
+      return `Mais um dia concluído com sucesso rumo ao seu sonho: "${userDream.title}"! Continue brilhando!`;
+    }
     const quotes = [
       "Você mandou super bem hoje! Todas as prioridades do seu dia estão em dia. Continue brilhando!",
       "Missão cumprida! Seu foco e dedicação hoje fizeram toda a diferença para os clientes.",
@@ -491,7 +509,7 @@ export function CopilotFloatingChat() {
       }).format(new Date()),
     );
     return quotes[dayNum % quotes.length];
-  }, []);
+  }, [userDream?.title]);
 
   // Celebra no chat (1x por dia) quando o usuário zera pendências reais do dia
   // (evita disparar parabéns prematuro para quem só tem o item padrão "Atendimentos em dia" sem ter concluído algo)
@@ -637,13 +655,19 @@ export function CopilotFloatingChat() {
         content: m.content,
       }));
 
+      // Só envia screenContext se corresponder à rota atual (evita contexto obsoleto ao trocar de tela)
+      const validScreenContext =
+        screenContext?.screen && !currentRoute.startsWith(`/${screenContext.screen}`)
+          ? {}
+          : screenContext;
+
       const res = await copilotSendMessageAction({
         data: {
           companyId: activeCompanyId,
           messages: apiMessages,
           currentRoute,
           selectedUnitId,
-          screenContext,
+          screenContext: validScreenContext,
         },
       });
 

@@ -66,4 +66,70 @@ export const aiControlActions: CopilotAction[] = [
       };
     },
   },
+  {
+    name: "listar_agentes_ia",
+    label: "Listar Agentes de IA da Empresa",
+    description:
+      "Lista todos os agentes de IA configurados na empresa com status (ativo/inativo), modelo, papel (role_template) e se é principal/ativo por padrão.",
+    minRole: "manager",
+    requiredMenu: "settings",
+    parameters: { type: "object", properties: {} },
+    execute: async (_params: any, context: CopilotContext) => {
+      const { data, error } = await (supabaseAdmin.from("ai_agents") as any)
+        .select(
+          "id, name, description, is_active, is_main_agent, active_by_default, model, provider, role_template, instance_id, unit_id",
+        )
+        .eq("company_id", context.companyId)
+        .order("is_active", { ascending: false })
+        .order("name");
+
+      if (error) return { success: false, message: `Erro ao listar agentes IA: ${error.message}` };
+      const list = (data as any[]) || [];
+      return {
+        success: true,
+        message: `${list.length} agente(s) de IA encontrado(s).`,
+        data: list,
+      };
+    },
+  },
+  {
+    name: "alternar_status_agente_ia",
+    label: "Ativar ou Pausar um Agente de IA",
+    description:
+      "Ativa ou desativa um agente de IA da empresa (ex: pausar ou religar Sofia, Helena, Alice, Flor).",
+    minRole: "admin_company",
+    requiredMenu: "settings",
+    parameters: {
+      type: "object",
+      properties: {
+        agente_nome_ou_id: { type: "string", description: "Nome ou UUID do agente de IA." },
+        ativo: { type: "boolean", description: "true para ativar, false para pausar." },
+      },
+      required: ["agente_nome_ou_id", "ativo"],
+    },
+    execute: async (params: any, context: CopilotContext) => {
+      const ref = String(params.agente_nome_ou_id || "").trim();
+      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(ref);
+      let query = (supabaseAdmin.from("ai_agents") as any)
+        .select("id, name")
+        .eq("company_id", context.companyId);
+      query = isUuid ? query.eq("id", ref) : query.ilike("name", `%${ref}%`);
+
+      const { data: found } = await query.limit(1).maybeSingle();
+      if (!found) {
+        return { success: false, message: `Agente de IA "${ref}" não encontrado.` };
+      }
+
+      const { error } = await (supabaseAdmin.from("ai_agents") as any)
+        .update({ is_active: Boolean(params.ativo), updated_at: new Date().toISOString() })
+        .eq("id", found.id)
+        .eq("company_id", context.companyId);
+
+      if (error) return { success: false, message: `Erro ao atualizar agente: ${error.message}` };
+      return {
+        success: true,
+        message: `Agente de IA "${found.name}" foi ${params.ativo ? "ATIVADO" : "PAUSADO"} com sucesso!`,
+      };
+    },
+  },
 ];

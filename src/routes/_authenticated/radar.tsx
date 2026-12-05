@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { useState, useEffect } from "react";
+import { useCopilot } from "@/hooks/use-copilot";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { format } from "date-fns";
@@ -145,11 +146,21 @@ function RadarPage() {
   const qc = useQueryClient();
   const { activeCompanyId } = useActiveCompany();
   const { selectedUnitId } = useUnit();
+  const { setScreenContext } = useCopilot();
 
   const [searchTerm, setSearchTerm] = useState("");
   const [selectedStatus, setSelectedStatus] = useState<string>("all");
   const [selectedCategory, setSelectedCategory] = useState<string>("all");
   const [selectedSeverity, setSelectedSeverity] = useState<string>("all");
+
+  useEffect(() => {
+    setScreenContext({
+      screen: "radar",
+      selectedStatus,
+      selectedCategory,
+      selectedSeverity,
+    });
+  }, [selectedStatus, selectedCategory, selectedSeverity, setScreenContext]);
 
   const effectiveUnitId = selectedUnitId === "all" ? null : selectedUnitId;
 

@@ -1,4 +1,5 @@
 import { useState, useMemo, useEffect, useRef } from "react";
+import { useCopilot } from "@/hooks/use-copilot";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQueries, useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { DragDropContext, Droppable, Draggable, DropResult } from "@hello-pangea/dnd";
@@ -135,6 +136,7 @@ function PipelinePage() {
   const { profile } = useAuth();
   const { activeCompanyId } = useActiveCompany();
   const { selectedUnitId } = useUnit();
+  const { setScreenContext } = useCopilot();
   const qc = useQueryClient();
 
   const isManagerOrAdmin =
@@ -160,6 +162,15 @@ function PipelinePage() {
   const [highlightedOppId, setHighlightedOppId] = useState<string | null>(
     search.opportunityId || null,
   );
+
+  useEffect(() => {
+    setScreenContext({
+      screen: "pipeline",
+      selectedPipelineId,
+      statusFilter,
+      highlightedOpportunityId: highlightedOppId,
+    });
+  }, [selectedPipelineId, statusFilter, highlightedOppId, setScreenContext]);
   // Paginação sob demanda por coluna no Kanban (carrega inicialmente 20 por coluna)
   const [stageLimits, setStageLimits] = useState<Record<string, number>>({});
   // Paginação sob demanda no modo Tabela / Lista (carrega inicialmente 30 linhas)

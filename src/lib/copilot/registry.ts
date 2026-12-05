@@ -15,6 +15,10 @@ import { systemHelpActions } from "./actions/system-help";
 import { todooActions } from "./actions/todoo";
 import { ticketsActions } from "./actions/tickets";
 import { aiControlActions } from "./actions/ai-control";
+import { radarActions } from "./actions/radar";
+import { teamChatActions } from "./actions/team-chat";
+import { marketingActions } from "./actions/marketing";
+import { salesCoachActions } from "./actions/sales-coach";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import {
   assertCompanyUnitAccess,
@@ -38,6 +42,10 @@ export const allCopilotActions: CopilotAction[] = [
   ...todooActions,
   ...ticketsActions,
   ...aiControlActions,
+  ...radarActions,
+  ...teamChatActions,
+  ...marketingActions,
+  ...salesCoachActions,
 ];
 
 const ACTION_CATEGORY_META: Array<{
@@ -58,16 +66,40 @@ const ACTION_CATEGORY_META: Array<{
   },
   {
     key: "todoo",
-    label: "Todoo & Metas",
+    label: "Todoo, Meu Dia & Metas",
     summary:
-      "consultar meta diária/mensal no Todoo e cadastrar novos contatos/indicações direto na meta",
+      "consultar meta, listar/atualizar leads do Meu Dia, cadastrar contatos/indicações, ver Quadro dos Sonhos e ranking da equipe",
     names: new Set(todooActions.map((a) => a.name)),
+  },
+  {
+    key: "radar",
+    label: "Radar de Riscos",
+    summary: "listar alertas críticos de churn/insatisfação e marcar alertas como resolvidos",
+    names: new Set(radarActions.map((a) => a.name)),
   },
   {
     key: "tickets",
     label: "Chamados / Tickets",
-    summary: "listar chamados abertos e abrir novos tickets internos",
+    summary: "listar, abrir, responder e atualizar status/concluir chamados internos",
     names: new Set(ticketsActions.map((a) => a.name)),
+  },
+  {
+    key: "equipe",
+    label: "Chat Interno da Equipe",
+    summary: "listar canais internos e enviar recados diretos para colegas ou gerentes",
+    names: new Set(teamChatActions.map((a) => a.name)),
+  },
+  {
+    key: "marketing",
+    label: "Campanhas & Tráfego Pago",
+    summary: "consultar campanhas de disparo em massa e resumo de leads de anúncios Meta Ads",
+    names: new Set(marketingActions.map((a) => a.name)),
+  },
+  {
+    key: "treinamento",
+    label: "Sales Coach & Objeções",
+    summary: "consultar objeções reais dos clientes e dicas do Sales Coach para quebrar objeções",
+    names: new Set(salesCoachActions.map((a) => a.name)),
   },
   {
     key: "contatos",
@@ -110,11 +142,14 @@ const ACTION_CATEGORY_META: Array<{
   },
   {
     key: "configuracoes",
-    label: "Configurações & Base da Empresa",
+    label: "Configurações, Catálogo & Agentes IA",
     summary:
-      "SLA, etiquetas, motivos de encerramento, equipe, unidades, atualizar Base da Empresa e criar campanhas/skills",
+      "SLA, etiquetas, motivos de encerramento, equipe, unidades, listar/pausar agentes IA, atualizar catálogo de serviços, Base da Empresa e campanhas/skills",
     names: new Set([
       ...settingsActions.map((a) => a.name),
+      "listar_agentes_ia",
+      "alternar_status_agente_ia",
+      "salvar_servico_catalogo",
       "atualizar_base_empresa",
       "salvar_campanha_skill_empresa",
       "salvar_procedimento_playbook",

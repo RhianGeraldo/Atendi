@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { useCopilot } from "@/hooks/use-copilot";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { format } from "date-fns";
@@ -59,6 +60,7 @@ function TicketsPage() {
   const { profile } = useAuth();
   const { activeCompanyId } = useActiveCompany();
   const { selectedUnitId } = useUnit();
+  const { setScreenContext } = useCopilot();
 
   const isSuperAdmin = profile?.role === "super_admin";
   const effectiveCompanyId = isSuperAdmin ? activeCompanyId : profile?.company_id;
@@ -77,6 +79,16 @@ function TicketsPage() {
   const [ticketToEdit, setTicketToEdit] = useState<any>(null);
   const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
+
+  useEffect(() => {
+    setScreenContext({
+      screen: "tickets",
+      tab,
+      selectedTicketId: detailsOpen ? selectedTicketId : null,
+      statusFilter,
+      priorityFilter,
+    });
+  }, [tab, selectedTicketId, detailsOpen, statusFilter, priorityFilter, setScreenContext]);
 
   // Busca lista de tickets
   const { data: tickets = EMPTY_ARRAY, isLoading } = useQuery({

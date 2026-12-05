@@ -15,6 +15,7 @@ import { TodooMetrics } from "@/components/todoo/todoo-metrics";
 import { TodooDreamBoard } from "@/components/todoo/todoo-dream-board";
 import { TodooCreateCampaignDialog } from "@/components/todoo/todoo-create-campaign-dialog";
 import { TodooCreateReferralDialog } from "@/components/todoo/todoo-create-referral-dialog";
+import { useCopilot } from "@/hooks/use-copilot";
 
 export const Route = createFileRoute("/_authenticated/todoo")({
   component: TodooPage,
@@ -35,10 +36,15 @@ const TABS: { value: string; perm: TodooTab; label: string; icon: typeof Flame; 
 function TodooPage() {
   const { profile } = useAuth();
   const queryClient = useQueryClient();
+  const { setScreenContext } = useCopilot();
   const allowedTabs = useMemo(() => getTodooTabs(profile), [profile]);
   const visibleTabs = TABS.filter((tab) => allowedTabs.includes(tab.perm));
   const can = (perm: TodooTab) => allowedTabs.includes(perm);
   const [activeTab, setActiveTab] = useState("my-day");
+
+  useEffect(() => {
+    setScreenContext({ screen: "todoo", activeTab });
+  }, [activeTab, setScreenContext]);
 
   // Abre na primeira aba permitida
   useEffect(() => {

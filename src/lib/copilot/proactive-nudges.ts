@@ -8,9 +8,12 @@ export interface CopilotProactiveNudgeAction {
   route?: string;
 }
 
+export type CopilotNudgeCategory =
+  "sla" | "todoo" | "followup" | "opportunity" | "task" | "radar" | "ticket";
+
 export interface CopilotProactiveNudge {
   id: string;
-  category: "sla" | "todoo" | "followup" | "opportunity" | "task";
+  category: CopilotNudgeCategory;
   priority: number;
   title: string;
   message: string;
@@ -22,7 +25,7 @@ export interface CopilotProactiveNudge {
 
 export interface CopilotDailyChecklistItem {
   id: string;
-  category: "sla" | "todoo" | "followup" | "opportunity" | "task";
+  category: CopilotNudgeCategory;
   title: string;
   subtitle: string;
   completed: boolean;
@@ -30,6 +33,11 @@ export interface CopilotDailyChecklistItem {
   conversationId?: string;
   contactName?: string;
   action?: CopilotProactiveNudgeAction;
+}
+
+export interface CopilotUserDream {
+  title: string;
+  targetValue?: number | null;
 }
 
 function getBrasiliaDateParts(now = new Date()) {
@@ -98,9 +106,11 @@ export async function getCopilotProactiveNudges({
   nudges: CopilotProactiveNudge[];
   dailyChecklist: CopilotDailyChecklistItem[];
   totalPending: number;
+  userDream: CopilotUserDream | null;
 }> {
   const firstName = userName?.trim().split(/\s+/)[0] || "Olá";
   const isAdmin = userRole === "admin_company" || userRole === "super_admin";
+  const isManagerOrAdmin = isAdmin || userRole === "manager";
   const canSee = (menu: string) => isAdmin || allowedMenus.includes(menu);
 
   const br = getBrasiliaDateParts();
@@ -121,6 +131,9 @@ export async function getCopilotProactiveNudges({
     followupConvsRes,
     stalledOppsRes,
     activeConvsForOppRes,
+    radarAlertsRes,
+    assignedTicketsRes,
+    userDreamRes,
   ] = await Promise.all([
     // 1. Meta do Todoo do usuário neste mês
     canSee("todoo")
@@ -263,6 +276,45 @@ export async function getCopilotProactiveNudges({
           .order("last_message_at", { ascending: false })
           .limit(10)
       : Promise.resolve({ data: [] }),
+
+    // 8. Alertas críticos/altos abertos no Radar de Riscos (para gerentes e admins)
+    canSee("radar") && isManagerOrAdmin
+      ? (() => {
+          let q = (supabaseAdmin.from("conversation_radar_alerts") as any)
+            .select("id, conversation_id, category, severity, ai_summary, contacts(name, phone)")
+            .eq("company_id", companyId)
+            .eq("status", "open")
+            .in("severity", ["critical", "high"])
+            .order("created_at", { ascending: false })
+            .limit(5);
+          if (!isAdmin && unitId) q = q.eq("unit_id", unitId);
+          return q;
+        })()
+      : Promise.resolve({ data: [] }),
+
+    // 9. Chamados/Tickets atribuídos ao usuário ainda abertos
+    canSee("tickets")
+      ? (supabaseAdmin.from("tickets" as any) as any)
+          .select("id, ticket_number, title, priority, status")
+          .eq("company_id", companyId)
+          .eq("assigned_to_user_id", userId)
+          .in("status", ["open", "in_progress", "waiting"])
+          .order("created_at", { ascending: true })
+          .limit(8)
+      : Promise.resolve({ data: [] }),
+
+    // 10. Sonho em destaque no Quadro dos Sonhos do Todoo (para motivação ao concluir o dia)
+    canSee("todoo")
+      ? (supabaseAdmin.from("todoo_dreams") as any)
+          .select("title, target_value")
+          .eq("company_id", companyId)
+          .eq("user_id", userId)
+          .neq("status", "completed")
+          .order("is_featured", { ascending: false })
+          .order("created_at", { ascending: false })
+          .limit(1)
+          .maybeSingle()
+      : Promise.resolve({ data: null }),
   ]);
 
   const nudges: CopilotProactiveNudge[] = [];
@@ -675,15 +727,84 @@ export async function getCopilotProactiveNudges({
     });
   }
 
+  // F. Alertas críticos/altos no Radar de Riscos (Prioridade 1 para gestores)
+  const radarAlerts = (radarAlertsRes.data as any[]) || [];
+  if (radarAlerts.length > 0) {
+    const firstAlert = radarAlerts[0];
+    const clientName = firstAlert.contacts?.name || firstAlert.contacts?.phone || "um cliente";
+    nudges.push({
+      id: `radar_${firstAlert.id}`,
+      category: "radar",
+      priority: 1,
+      title: "Alerta crítico no Radar de Riscos!",
+      message: `${firstName}, ${radarAlerts.length} alerta${radarAlerts.length > 1 ? "s" : ""} de risco aberto${radarAlerts.length > 1 ? "s" : ""} (${clientName}: ${firstAlert.category}). Vamos verificar?`,
+      conversationId: firstAlert.conversation_id || undefined,
+      contactName: clientName,
+      primaryAction: {
+        label: "Abrir Radar",
+        type: "navigate",
+        route: "/radar",
+      },
+      secondaryAction: {
+        label: "Resumir com IA",
+        type: "copilot_prompt",
+        prompt:
+          "Liste e resuma os alertas críticos abertos no Radar de Riscos e sugira a melhor ação para cada um.",
+      },
+    });
+
+    dailyChecklist.push({
+      id: "chk_radar",
+      category: "radar",
+      title: "Tratar alertas do Radar de Riscos",
+      subtitle: `${clientName} — ${firstAlert.category}`,
+      completed: false,
+      progressText: `${radarAlerts.length} aberto${radarAlerts.length > 1 ? "s" : ""}`,
+      action: {
+        label: "Ver Radar",
+        type: "navigate",
+        route: "/radar",
+      },
+    });
+  }
+
+  // G. Chamados / Tickets atribuídos ao usuário (Prioridade 4)
+  const assignedTickets = (assignedTicketsRes.data as any[]) || [];
+  if (assignedTickets.length > 0) {
+    const firstTicket = assignedTickets[0];
+    const num = firstTicket.ticket_number ? `#${firstTicket.ticket_number} ` : "";
+    dailyChecklist.push({
+      id: "chk_tickets",
+      category: "ticket",
+      title: "Chamados atribuídos a você",
+      subtitle: `${num}${firstTicket.title}`,
+      completed: false,
+      progressText: `${assignedTickets.length} aberto${assignedTickets.length > 1 ? "s" : ""}`,
+      action: {
+        label: "Ver tickets",
+        type: "navigate",
+        route: "/tickets",
+      },
+    });
+  }
+
   // Pendentes primeiro, concluídos embaixo para dar sensação clara de progresso
   dailyChecklist.sort((a, b) => Number(a.completed) - Number(b.completed));
   nudges.sort((a, b) => a.priority - b.priority);
 
   const totalPending = dailyChecklist.filter((i) => !i.completed).length;
+  const dreamRow = userDreamRes.data as any;
+  const userDream: CopilotUserDream | null = dreamRow?.title
+    ? {
+        title: dreamRow.title,
+        targetValue: dreamRow.target_value ?? null,
+      }
+    : null;
 
   return {
     nudges,
     dailyChecklist,
     totalPending,
+    userDream,
   };
 }

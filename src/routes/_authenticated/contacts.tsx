@@ -73,6 +73,7 @@ import {
 import { DateRange } from "react-day-picker";
 import { cn } from "@/lib/utils";
 import { ProtectedMenuRoute } from "@/components/auth/protected-menu-route";
+import { useCopilot } from "@/hooks/use-copilot";
 import {
   updateContactUnitAction,
   updateContactTypeAction,
@@ -91,12 +92,22 @@ function ContactsPage() {
   const { profile } = useAuth();
   const { activeCompanyId } = useActiveCompany();
   const { selectedUnitId } = useUnit();
+  const { setScreenContext } = useCopilot();
   const qc = useQueryClient();
   const isAdmin = profile?.role === "admin_company" || profile?.role === "super_admin";
   const [searchTerm, setSearchTerm] = useState("");
   const [channelFilter, setChannelFilter] = useState("all");
   const [activeTab, setActiveTab] = useState("all");
   const [selectedContactId, setSelectedContactId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setScreenContext({
+      screen: "contacts",
+      selectedContactId,
+      activeTab,
+      searchTerm: searchTerm.trim() || undefined,
+    });
+  }, [selectedContactId, activeTab, searchTerm, setScreenContext]);
   const [dateRange, setDateRange] = useState<DateRange | undefined>(undefined);
   const [page, setPage] = useState(1);
   const PAGE_SIZE = 50;

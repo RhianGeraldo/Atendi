@@ -137,28 +137,91 @@ export const copilotGetSuggestionsAction = createServerFn({ method: "POST" })
 
     const role = (profile?.role || "agent") as CopilotRole;
     const isAdmin = role === "admin_company" || role === "super_admin";
+    const isManagerOrAdmin = isAdmin || role === "manager";
 
-    if (isAdmin) {
+    if (currentRoute?.startsWith("/todoo")) {
+      return isManagerOrAdmin
+        ? [
+            "Como está o desempenho e o ranking da equipe no Todoo hoje?",
+            "Quais leads ainda estão pendentes no meu Meu Dia?",
+            "Quero cadastrar um novo contato na minha meta do Todoo",
+            "Qual é o meu sonho cadastrado no Quadro dos Sonhos?",
+          ]
+        : [
+            "Quais são os próximos leads pendentes no meu Meu Dia do Todoo?",
+            "Como está minha meta de cadastros no Todoo hoje?",
+            "Quero cadastrar um novo contato/indicação no Todoo agora",
+            "Me ajude a quebrar uma objeção de preço com uma cliente",
+          ];
+    }
+
+    if (currentRoute?.startsWith("/radar")) {
+      return [
+        "Liste e resuma os alertas críticos abertos no Radar de Riscos",
+        "Sugira uma resposta acolhedora para contornar o alerta mais urgente",
+        "Envie um recado no chat da equipe avisando sobre um risco crítico",
+        "Quais chamados abertos estão relacionados a reclamações?",
+      ];
+    }
+
+    if (currentRoute?.startsWith("/tickets")) {
+      return [
+        "Liste meus chamados abertos mais urgentes",
+        "Quero abrir um novo chamado interno para outro setor",
+        "Ajude-me a responder um chamado aberto",
+        "Envie um recado rápido para a equipe sobre um chamado",
+      ];
+    }
+
+    if (currentRoute?.startsWith("/marketing") || currentRoute?.startsWith("/campaigns")) {
+      return [
+        "Quantos leads vieram dos anúncios do Meta Ads nos últimos 7 dias?",
+        "Como estão nossas campanhas de disparo em massa recentes?",
+        "Quais campanhas promocionais estão vigentes na Base da Empresa hoje?",
+        "Qual o resumo das métricas e taxa de conversão desta semana?",
+      ];
+    }
+
+    if (currentRoute?.startsWith("/training")) {
+      return [
+        "Quais são as objeções mais comuns dos clientes segundo o Sales Coach?",
+        "A cliente disse que está caro — como posso responder sem dar desconto?",
+        "Quais campanhas e brindes vigentes posso usar para fechar hoje?",
+        "Qual a ordem oficial das formas de pagamento da empresa?",
+      ];
+    }
+
+    if (currentRoute?.startsWith("/contacts")) {
+      return [
+        "Busque um contato pelo nome ou telefone para mim",
+        "Quais campanhas vigentes posso oferecer para reativar clientes?",
+        "Quero cadastrar um novo contato no Todoo para minha meta",
+        "Consulte os pacotes e valores no catálogo oficial",
+      ];
+    }
+
+    if (isManagerOrAdmin) {
       if (currentRoute?.startsWith("/settings")) {
         return [
+          "Liste os agentes de IA ativos e seus papéis na empresa",
           "Quais campanhas e regras estão ativas na Base da Empresa hoje?",
           "Como está configurado o SLA de atendimento hoje?",
-          "Crie uma nova etiqueta chamada 'Cliente VIP' com cor verde",
           "Quais colaboradores estão cadastrados na empresa?",
         ];
       }
       if (currentRoute?.startsWith("/pipeline")) {
         return [
-          "Adicione uma nova etapa 'Demonstração Agendada' no funil de vendas",
           "Quantas oportunidades temos no funil e qual o valor total?",
-          "Quais campanhas vigentes posso usar para destravar leads no funil?",
+          "Quais campanhas vigentes posso usar para destravar leads parados?",
+          "Quais são as objeções mais frequentes segundo o Sales Coach?",
+          "Adicione uma nova etapa no funil de vendas",
         ];
       }
       return [
+        "Como está o desempenho da equipe no Todoo hoje?",
+        "Tem algum alerta crítico aberto no Radar de Riscos?",
+        "Qual o resumo das métricas e leads de anúncios desta semana?",
         "Quais campanhas estão ativas hoje na Base da Empresa?",
-        "Qual o resumo das métricas e taxa de conversão desta semana?",
-        "Qual a política oficial de pagamento cadastrada para as IAs?",
-        "Como configuro um novo agente de IA ou campanha no sistema?",
       ];
     }
 
@@ -166,25 +229,25 @@ export const copilotGetSuggestionsAction = createServerFn({ method: "POST" })
     if (currentRoute?.startsWith("/conversations")) {
       return [
         "Quais campanhas estão ativas hoje e quais são as regras?",
-        "Qual a ordem oficial das formas de pagamento?",
+        "A cliente achou caro — me dê uma resposta pronta usando o Sales Coach",
         "Consulte no catálogo os pacotes e valores de depilação a laser",
-        "Como transfiro uma conversa ou desligo a IA no chat?",
+        "Avisa minha gerente no chat da equipe sobre um atendimento",
       ];
     }
 
     if (currentRoute?.startsWith("/pipeline")) {
       return [
         "Quais funis e etapas temos disponíveis no CRM?",
-        "Crie uma nova oportunidade de R$ 1.500 no funil",
+        "Crie uma nova oportunidade no funil de vendas",
         "Consulte os pacotes e brindes da campanha vigente",
       ];
     }
 
     return [
+      "Quais são meus próximos leads no Meu Dia do Todoo?",
       "Quais campanhas estão ativas hoje na empresa?",
-      "Qual a política oficial de pagamento e o que NÃO atendemos?",
-      "Quais tarefas pendentes eu tenho para hoje?",
-      "Como funciona o Todoo e a fila do dia no sistema?",
+      "Quais tarefas e chamados pendentes eu tenho hoje?",
+      "Me ajude a quebrar uma objeção de cliente",
     ];
   });
 
@@ -341,7 +404,7 @@ export const copilotGetProactiveNudgesAction = createServerFn({ method: "POST" }
       .single();
 
     if (!profile) {
-      return { nudges: [], dailyChecklist: [], totalPending: 0 };
+      return { nudges: [], dailyChecklist: [], totalPending: 0, userDream: null };
     }
 
     const effectiveMenus = getUserEffectiveMenus(profile as any);

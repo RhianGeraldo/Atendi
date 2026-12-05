@@ -97,4 +97,124 @@ export const ticketsActions: CopilotAction[] = [
       };
     },
   },
+  {
+    name: "responder_chamado",
+    label: "Adicionar Nota ou Resposta em Chamado",
+    description: "Adiciona uma mensagem ou nota interna em um chamado (ticket) existente.",
+    minRole: "agent",
+    requiredMenu: "tickets",
+    parameters: {
+      type: "object",
+      properties: {
+        ticket_id: { type: "string", description: "UUID do chamado." },
+        conteudo: { type: "string", description: "Texto da nota ou resposta." },
+        nota_interna: {
+          type: "boolean",
+          description: "Se true (padrão), salva como nota interna da equipe.",
+        },
+      },
+      required: ["ticket_id", "conteudo"],
+    },
+    execute: async (params: any, context: CopilotContext) => {
+      const { data: ticket } = await (supabaseAdmin.from("tickets" as any) as any)
+        .select("id, ticket_number, title, unit_id, assigned_to_user_id, requester_user_id")
+        .eq("id", params.ticket_id)
+        .eq("company_id", context.companyId)
+        .maybeSingle();
+
+      if (!ticket) {
+        return { success: false, message: "Chamado não encontrado nesta empresa." };
+      }
+      if (
+        !context.hasMatrizAccess &&
+        context.unitId &&
+        ticket.unit_id &&
+        ticket.unit_id !== context.unitId &&
+        ticket.assigned_to_user_id !== context.userId &&
+        ticket.requester_user_id !== context.userId
+      ) {
+        return { success: false, message: "Você não tem acesso a chamados de outra unidade." };
+      }
+
+      const { data, error } = await (supabaseAdmin.from("ticket_messages" as any) as any)
+        .insert({
+          ticket_id: params.ticket_id,
+          sender_user_id: context.userId,
+          is_internal_note: params.nota_interna !== false,
+          content: String(params.conteudo).trim(),
+        })
+        .select("id, content, created_at")
+        .single();
+
+      if (error) {
+        return { success: false, message: `Erro ao responder chamado: ${error.message}` };
+      }
+
+      return {
+        success: true,
+        message: `Resposta adicionada ao chamado #${ticket.ticket_number || ticket.id.slice(0, 6)} ("${ticket.title}").`,
+        data,
+      };
+    },
+  },
+  {
+    name: "atualizar_status_chamado",
+    label: "Atualizar Status de Chamado",
+    description:
+      "Atualiza o status de um chamado (ex: em andamento, aguardando, resolvido ou fechado).",
+    minRole: "agent",
+    requiredMenu: "tickets",
+    parameters: {
+      type: "object",
+      properties: {
+        ticket_id: { type: "string", description: "UUID do chamado." },
+        status: {
+          type: "string",
+          enum: ["open", "in_progress", "waiting", "resolved", "closed"],
+          description: "Novo status do chamado.",
+        },
+      },
+      required: ["ticket_id", "status"],
+    },
+    execute: async (params: any, context: CopilotContext) => {
+      const nowIso = new Date().toISOString();
+      const payload: Record<string, any> = {
+        status: params.status,
+        updated_at: nowIso,
+      };
+      if (params.status === "resolved") payload.resolved_at = nowIso;
+      if (params.status === "closed") payload.closed_at = nowIso;
+
+      let updateQuery = (supabaseAdmin.from("tickets" as any) as any)
+        .update(payload)
+        .eq("id", params.ticket_id)
+        .eq("company_id", context.companyId);
+
+      if (!context.hasMatrizAccess && context.unitId) {
+        updateQuery = updateQuery.or(
+          `unit_id.eq.${context.unitId},assigned_to_user_id.eq.${context.userId},requester_user_id.eq.${context.userId}`,
+        );
+      }
+
+      const { data, error } = await updateQuery
+        .select("id, ticket_number, title, status")
+        .maybeSingle();
+
+      if (error) {
+        return { success: false, message: `Erro ao atualizar status do chamado: ${error.message}` };
+      }
+      if (!data) {
+        return {
+          success: false,
+          message: "Chamado não encontrado ou fora do escopo da sua unidade.",
+        };
+      }
+
+      return {
+        success: true,
+        message: `Chamado #${data.ticket_number || data.id.slice(0, 6)} atualizado para "${data.status}".`,
+        data,
+      };
+    },
+  },
 ];

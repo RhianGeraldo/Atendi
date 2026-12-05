@@ -313,4 +313,79 @@ export const knowledgeActions: CopilotAction[] = [
       };
     },
   },
+  {
+    name: "salvar_servico_catalogo",
+    label: "Criar ou Atualizar Serviço/Combo no Catálogo",
+    description:
+      "Cadastra um novo serviço/pacote ou atualiza preço/condições de um serviço existente no catálogo oficial da empresa (company_services_packages).",
+    minRole: "manager",
+    requiredMenu: "settings",
+    parameters: {
+      type: "object",
+      properties: {
+        servico_id: {
+          type: "string",
+          description: "UUID do serviço se quiser atualizar um existente (omitir para criar novo).",
+        },
+        nome: { type: "string", description: "Nome do serviço ou pacote." },
+        categoria: {
+          type: "string",
+          description: "Categoria (ex: 'Depilação a Laser', 'Estética Facial').",
+        },
+        descricao: { type: "string", description: "Descrição ou áreas incluídas." },
+        preco_avista: { type: "number", description: "Valor à vista / Pix em reais." },
+        preco_cheio: {
+          type: "number",
+          description: "Valor âncora / tabela cheia em reais (opcional).",
+        },
+        parcelamento: {
+          type: "string",
+          description: "Texto de parcelamento (ex: '10x de R$ 149,00').",
+        },
+        sessoes: { type: "number", description: "Quantidade de sessões (opcional)." },
+        ativo: { type: "boolean", description: "Se o serviço está ativo (padrão true)." },
+      },
+      required: ["nome"],
+    },
+    execute: async (params: any, context: CopilotContext) => {
+      const db = supabaseAdmin as any;
+      const payload: Record<string, any> = {
+        company_id: context.companyId,
+        name: String(params.nome).trim(),
+        updated_at: new Date().toISOString(),
+      };
+      if (params.categoria !== undefined) payload.category = String(params.categoria).trim();
+      if (params.descricao !== undefined) payload.description = String(params.descricao).trim();
+      if (params.preco_avista !== undefined) payload.cash_price = Number(params.preco_avista);
+      if (params.preco_cheio !== undefined) payload.anchor_price = Number(params.preco_cheio);
+      if (params.parcelamento !== undefined)
+        payload.installment_text = String(params.parcelamento).trim();
+      if (params.sessoes !== undefined) payload.sessions_count = Number(params.sessoes);
+      if (params.ativo !== undefined) payload.is_active = Boolean(params.ativo);
+
+      if (params.servico_id) {
+        const { data, error } = await db
+          .from("company_services_packages")
+          .update(payload)
+          .eq("id", params.servico_id)
+          .eq("company_id", context.companyId)
+          .select("id, name, cash_price, installment_text, is_active")
+          .single();
+        if (error)
+          return { success: false, message: `Erro ao atualizar serviço: ${error.message}` };
+        return { success: true, message: `Serviço "${data.name}" atualizado no catálogo!`, data };
+      }
+
+      payload.type = "service";
+      payload.is_active = params.ativo !== false;
+      payload.created_by = context.userId;
+      const { data, error } = await db
+        .from("company_services_packages")
+        .insert(payload)
+        .select("id, name, cash_price, installment_text, is_active")
+        .single();
+      if (error) return { success: false, message: `Erro ao criar serviço: ${error.message}` };
+      return { success: true, message: `Serviço "${data.name}" criado no catálogo!`, data };
+    },
+  },
 ];
