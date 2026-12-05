@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import React, { useState, useEffect, useRef } from "react";
-import { useRouterState } from "@tanstack/react-router";
+import React, { useState, useEffect, useRef, useMemo } from "react";
+import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -25,6 +25,14 @@ import {
   Mic,
   MicOff,
   Square,
+  Clock,
+  Target,
+  MessageSquare,
+  TrendingUp,
+  CheckSquare,
+  ArrowUpRight,
+  Bell,
+  BellOff,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -42,12 +50,20 @@ import {
   copilotSendMessageAction,
   copilotGetSuggestionsAction,
   copilotTranscribeAudioAction,
+  copilotGetProactiveNudgesAction,
 } from "@/lib/api/copilot.functions";
+import type {
+  CopilotProactiveNudge,
+  CopilotProactiveNudgeAction,
+} from "@/lib/copilot/proactive-nudges";
 
 interface ChatMessage {
   id: string;
   role: "user" | "assistant";
   content: string;
+  nudge?: CopilotProactiveNudge;
+  nudgeStatus?: "pending" | "acted" | "dismissed";
+  nudgeActionLabel?: string;
   executedActions?: Array<{
     tool: string;
     args: any;
@@ -57,12 +73,70 @@ interface ChatMessage {
   createdAt: number;
 }
 
+const NUDGE_CATEGORY_STYLE: Record<
+  CopilotProactiveNudge["category"],
+  {
+    badge: string;
+    stripeClass: string;
+    badgeClass: string;
+    iconBgClass: string;
+    Icon: typeof Clock;
+  }
+> = {
+  sla: {
+    badge: "Urgente",
+    stripeClass: "border-l-rose-500 border-rose-500/30 bg-rose-500/[0.04]",
+    badgeClass: "bg-rose-500/15 text-rose-600 dark:text-rose-400 border-rose-500/30",
+    iconBgClass: "bg-rose-500/15 text-rose-600 dark:text-rose-400",
+    Icon: Clock,
+  },
+  todoo: {
+    badge: "Meta do Dia",
+    stripeClass: "border-l-indigo-500 border-indigo-500/30 bg-indigo-500/[0.04]",
+    badgeClass: "bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 border-indigo-500/30",
+    iconBgClass: "bg-indigo-500/15 text-indigo-600 dark:text-indigo-400",
+    Icon: Target,
+  },
+  followup: {
+    badge: "Follow-up",
+    stripeClass: "border-l-amber-500 border-amber-500/30 bg-amber-500/[0.04]",
+    badgeClass: "bg-amber-500/15 text-amber-700 dark:text-amber-400 border-amber-500/30",
+    iconBgClass: "bg-amber-500/15 text-amber-600 dark:text-amber-400",
+    Icon: MessageSquare,
+  },
+  opportunity: {
+    badge: "Oportunidade",
+    stripeClass: "border-l-emerald-500 border-emerald-500/30 bg-emerald-500/[0.04]",
+    badgeClass: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/30",
+    iconBgClass: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400",
+    Icon: TrendingUp,
+  },
+  task: {
+    badge: "Lembrete",
+    stripeClass: "border-l-sky-500 border-sky-500/30 bg-sky-500/[0.04]",
+    badgeClass: "bg-sky-500/15 text-sky-700 dark:text-sky-400 border-sky-500/30",
+    iconBgClass: "bg-sky-500/15 text-sky-600 dark:text-sky-400",
+    Icon: CheckSquare,
+  },
+};
+
+function formatBubbleTime(ts: number): string {
+  const diffMin = Math.floor((Date.now() - ts) / 60000);
+  if (diffMin < 1) return "Agora";
+  return new Date(ts).toLocaleTimeString("pt-BR", {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
 export function CopilotFloatingChat() {
   const { isOpen, setIsOpen, screenContext, initialPrompt } = useCopilot();
   const { profile } = useAuth();
+  const firstName = profile?.name?.trim().split(/\s+/)[0] || "";
   const { activeCompanyId } = useActiveCompany();
   const { selectedUnitId } = useUnit();
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
   const currentRoute = useRouterState({ select: (s) => s.location.pathname });
 
   const [input, setInput] = useState("");
@@ -75,9 +149,34 @@ export function CopilotFloatingChat() {
     if (typeof window === "undefined") return false;
     return localStorage.getItem("atendi_copilot_fab_hidden") === "true";
   });
+  const [activeNudge, setActiveNudge] = useState<CopilotProactiveNudge | null>(null);
+  const [dismissedNudges, setDismissedNudges] = useState<Record<string, number>>(() => {
+    if (typeof window === "undefined") return {};
+    try {
+      return JSON.parse(localStorage.getItem("atendi_copilot_nudge_dismissed") || "{}");
+    } catch {
+      return {};
+    }
+  });
+  const [mutedUntil, setMutedUntil] = useState<number>(() => {
+    if (typeof window === "undefined") return 0;
+    return Number(localStorage.getItem("atendi_copilot_nudge_muted_until") || "0");
+  });
+  const [targetConvCtx, setTargetConvCtx] = useState<{
+    id: string;
+    name?: string;
+  } | null>(null);
+  const [loadingHintIdx, setLoadingHintIdx] = useState(0);
+
+  const LOADING_HINTS = [
+    "Analisando suas informações...",
+    "Consultando a Base da Empresa...",
+    "Preparando a melhor resposta...",
+  ];
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const hasShownInitialNudgeRef = useRef(false);
 
   // Estados e referências para gravação e transcrição de áudio
   const [isRecording, setIsRecording] = useState(false);
@@ -314,6 +413,169 @@ export function CopilotFloatingChat() {
     },
   });
 
+  // Buscar lembretes proativos reais do usuário (atualiza a cada 10 min, custo zero de LLM)
+  const { data: proactiveData } = useQuery({
+    queryKey: ["copilot-proactive-nudges", activeCompanyId, profile?.id, selectedUnitId],
+    enabled: !!activeCompanyId && !!profile?.id,
+    refetchInterval: 10 * 60 * 1000,
+    staleTime: 5 * 60 * 1000,
+    queryFn: async () => {
+      return copilotGetProactiveNudgesAction({
+        data: {
+          companyId: activeCompanyId!,
+          selectedUnitId,
+        },
+      });
+    },
+  });
+
+  const availableNudges = useMemo(
+    () =>
+      (proactiveData?.nudges || []).filter((n) => {
+        const dismissedAt = dismissedNudges[n.id];
+        if (!dismissedAt) return true;
+        // Cooldown de 3 horas para o mesmo lembrete
+        return Date.now() - dismissedAt > 3 * 60 * 60 * 1000;
+      }),
+    [proactiveData?.nudges, dismissedNudges],
+  );
+
+  // Quando o usuário abre o Copilot pela 1ª vez no dia e há pendências, envia o Briefing de Bom Dia;
+  // caso contrário, envia o lembrete mais urgente no final da conversa como se estivesse chamando agora!
+  useEffect(() => {
+    if (!isOpen || availableNudges.length === 0) return;
+
+    const todayKey = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Sao_Paulo",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date());
+    const briefingKey = `atendi_copilot_briefing_${profile?.id || "guest"}_${activeCompanyId || "default"}_${todayKey}`;
+    const alreadyBriefed =
+      typeof window !== "undefined" && localStorage.getItem(briefingKey) === "true";
+
+    if (!alreadyBriefed && availableNudges.length > 1) {
+      if (typeof window !== "undefined") localStorage.setItem(briefingKey, "true");
+      const firstNudge = availableNudges[0];
+      const hour = Number(
+        new Intl.DateTimeFormat("en-GB", {
+          timeZone: "America/Sao_Paulo",
+          hour: "2-digit",
+          hour12: false,
+        }).format(new Date()),
+      );
+      const greeting = hour < 12 ? "Bom dia" : hour < 18 ? "Boa tarde" : "Boa noite";
+      const summaryLines = availableNudges
+        .slice(0, 4)
+        .map((n) => `• ${n.title}: ${n.message.replace(/^[^,]+,\s*/i, "")}`)
+        .join("\n");
+
+      const briefingNudge: CopilotProactiveNudge = {
+        id: `briefing_${todayKey}`,
+        category: firstNudge.category,
+        priority: 0,
+        title: `${greeting}, ${firstName || "por aqui"}! Resumo do seu dia`,
+        message: `Separei ${availableNudges.length} prioridades para você agora:\n${summaryLines}`,
+        conversationId: firstNudge.conversationId,
+        contactName: firstNudge.contactName,
+        primaryAction: {
+          label: `Começar: ${firstNudge.primaryAction.label}`,
+          type: firstNudge.primaryAction.type,
+          prompt: firstNudge.primaryAction.prompt,
+          route: firstNudge.primaryAction.route,
+        },
+      };
+
+      setMessages((prev) => {
+        if (prev.some((m) => m.nudge?.id === briefingNudge.id)) return prev;
+        return [
+          ...prev,
+          {
+            id: `briefing_${todayKey}_${Date.now()}`,
+            role: "assistant",
+            content: briefingNudge.message,
+            nudge: briefingNudge,
+            createdAt: Date.now(),
+          },
+        ];
+      });
+      return;
+    }
+
+    const nextNudge = availableNudges[0];
+    if (!nextNudge) return;
+    setMessages((prev) => {
+      if (prev.some((m) => m.nudge?.id === nextNudge.id)) return prev;
+      return [
+        ...prev,
+        {
+          id: `nudge_${nextNudge.id}_${Date.now()}`,
+          role: "assistant",
+          content: `**${nextNudge.title}**\n\n${nextNudge.message}`,
+          nudge: nextNudge,
+          createdAt: Date.now(),
+        },
+      ];
+    });
+  }, [isOpen, availableNudges, activeCompanyId, profile?.id, firstName]);
+
+  // Agendador semi-aleatório de lembretes proativos (1º após ~20s, depois a cada 15-35 min)
+  useEffect(() => {
+    if (isOpen || launcherHidden || availableNudges.length === 0) return;
+    if (mutedUntil > Date.now()) return;
+
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleNext = (delayMs: number) => {
+      timer = setTimeout(() => {
+        // Respeita janela de uso diurno (07:30 às 21:30 Brasília)
+        const brHour = Number(
+          new Intl.DateTimeFormat("en-GB", {
+            timeZone: "America/Sao_Paulo",
+            hour: "2-digit",
+            hour12: false,
+          }).format(new Date()),
+        );
+        if (brHour >= 7 && brHour <= 22 && !isOpen) {
+          const nextNudge = availableNudges[0] || null;
+          if (nextNudge) {
+            setActiveNudge((prev) => prev || nextNudge);
+            // Também registra o lembrete dentro do chat do Copilot como se ele estivesse chamando o usuário
+            setMessages((prev) => {
+              if (prev.some((m) => m.nudge?.id === nextNudge.id)) return prev;
+              return [
+                ...prev,
+                {
+                  id: `nudge_${nextNudge.id}_${Date.now()}`,
+                  role: "assistant",
+                  content: `**${nextNudge.title}**\n\n${nextNudge.message}`,
+                  nudge: nextNudge,
+                  createdAt: Date.now(),
+                },
+              ];
+            });
+          }
+        }
+        // Próximo lembrete em intervalo aleatório entre 15 e 35 minutos
+        const nextRandomMs = (15 + Math.random() * 20) * 60 * 1000;
+        scheduleNext(nextRandomMs);
+      }, delayMs);
+    };
+
+    // 1º lembrete da sessão aparece ~20s após carregar; os próximos respeitam 15-35 min aleatórios
+    if (!activeNudge) {
+      const initialDelayMs = hasShownInitialNudgeRef.current
+        ? (15 + Math.random() * 20) * 60 * 1000
+        : 20 * 1000;
+      hasShownInitialNudgeRef.current = true;
+      scheduleNext(initialDelayMs);
+    }
+
+    return () => {
+      if (timer) clearTimeout(timer);
+    };
+  }, [isOpen, launcherHidden, availableNudges, mutedUntil, activeNudge]);
+
   // Mutação para envio de mensagem e execução das ferramentas MCP
   const sendMutation = useMutation({
     mutationFn: async (userText: string) => {
@@ -375,6 +637,18 @@ export function CopilotFloatingChat() {
     },
   });
 
+  // Rotaciona as frases naturais enquanto o Copilot está pensando
+  useEffect(() => {
+    if (!sendMutation.isPending) {
+      setLoadingHintIdx(0);
+      return;
+    }
+    const id = setInterval(() => {
+      setLoadingHintIdx((i) => i + 1);
+    }, 2200);
+    return () => clearInterval(id);
+  }, [sendMutation.isPending]);
+
   const handleSend = () => {
     const trimmed = input.trim();
     if (!trimmed || sendMutation.isPending) return;
@@ -409,24 +683,87 @@ export function CopilotFloatingChat() {
 
   const isAdmin = profile?.role === "admin_company" || profile?.role === "super_admin";
   const isManager = profile?.role === "manager";
-  const firstName = profile?.name?.trim().split(/\s+/)[0] || "";
   const isConversationsRoute = currentRoute.startsWith("/conversations");
 
   const activeMood: CopilotMascotMood =
     isRecording || isTranscribing ? "listening" : sendMutation.isPending ? "thinking" : "idle";
 
+  const dismissNudge = (nudgeId: string) => {
+    const next = { ...dismissedNudges, [nudgeId]: Date.now() };
+    setDismissedNudges(next);
+    setActiveNudge(null);
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.nudge?.id === nudgeId && (!m.nudgeStatus || m.nudgeStatus === "pending")
+          ? { ...m, nudgeStatus: "dismissed" }
+          : m,
+      ),
+    );
+    if (typeof window !== "undefined") {
+      localStorage.setItem("atendi_copilot_nudge_dismissed", JSON.stringify(next));
+    }
+  };
+
+  const muteNudgesFor2Hours = () => {
+    const until = Date.now() + 2 * 60 * 60 * 1000;
+    setMutedUntil(until);
+    setActiveNudge(null);
+    if (typeof window !== "undefined") {
+      localStorage.setItem("atendi_copilot_nudge_muted_until", String(until));
+    }
+    toast.info("Lembretes do Copilot silenciados por 2 horas.");
+  };
+
+  const handleNudgeAction = (nudge: CopilotProactiveNudge, action: CopilotProactiveNudgeAction) => {
+    const next = { ...dismissedNudges, [nudge.id]: Date.now() };
+    setDismissedNudges(next);
+    setActiveNudge(null);
+    if (nudge.conversationId) {
+      setTargetConvCtx({ id: nudge.conversationId, name: nudge.contactName });
+    }
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.nudge?.id === nudge.id
+          ? { ...m, nudgeStatus: "acted", nudgeActionLabel: action.label }
+          : m,
+      ),
+    );
+    if (typeof window !== "undefined") {
+      localStorage.setItem("atendi_copilot_nudge_dismissed", JSON.stringify(next));
+    }
+    if (action.type === "navigate" && action.route) {
+      if (action.route.startsWith("/conversations?c=")) {
+        const convId = action.route.split("=")[1];
+        navigate({ to: "/conversations", search: { c: convId } as any });
+      } else {
+        navigate({ to: action.route as any });
+      }
+      return;
+    }
+    if (action.type === "copilot_prompt" && action.prompt) {
+      setIsOpen(true);
+      setTimeout(() => {
+        sendMutation.mutate(action.prompt!);
+      }, 150);
+    }
+  };
+
   const hideLauncher = (e: React.MouseEvent) => {
     e.stopPropagation();
     setLauncherHidden(true);
+    setActiveNudge(null);
     if (typeof window !== "undefined") {
       localStorage.setItem("atendi_copilot_fab_hidden", "true");
     }
     toast.info("Mascote ocultado. Você pode abrir o Copilot pelo topo ou Ctrl+J.");
   };
 
-  // Quando fechado, exibe o bonequinho flutuante interativo (pode ser ocultado pelo usuário)
+  // Quando fechado, exibe o bonequinho flutuante interativo + balão proativo com ações de 1 clique
   if (!isOpen) {
     if (launcherHidden) return null;
+
+    const displayedNudge = activeNudge || (launcherHovered ? availableNudges[0] || null : null);
+    const pendingCount = availableNudges.length;
 
     return (
       <div
@@ -435,22 +772,67 @@ export function CopilotFloatingChat() {
           isConversationsRoute ? "bottom-24 right-4" : "bottom-5 right-5",
         )}
       >
-        {/* Balão de fala amigável ao passar o mouse */}
-        <div
-          className={cn(
-            "pointer-events-none max-w-[230px] rounded-2xl rounded-br-sm border border-primary/25 bg-card/95 backdrop-blur-md px-3 py-2 text-xs shadow-lg transition-all duration-200",
-            launcherHovered
-              ? "opacity-100 translate-y-0 scale-100"
-              : "opacity-0 translate-y-1 scale-95",
-          )}
-        >
-          <p className="font-semibold text-foreground">
-            {firstName ? `Oi, ${firstName}! 👋` : "Oi! Posso ajudar? 👋"}
-          </p>
-          <p className="text-[11px] text-muted-foreground leading-snug mt-0.5">
-            Pergunte sobre campanhas, preços, regras da empresa ou funções do Atendi!
-          </p>
-        </div>
+        {/* Balão de fala proativo (lembrete real com botões de 1 clique) ou saudação no hover */}
+        {displayedNudge ? (
+          <div className="max-w-[300px] rounded-2xl rounded-br-sm border border-primary/35 bg-card/98 backdrop-blur-xl p-3.5 text-xs shadow-2xl animate-in fade-in-0 slide-in-from-bottom-2 duration-200">
+            <div className="flex items-start justify-between gap-2">
+              <span className="font-semibold text-primary text-[11px] uppercase tracking-wide">
+                {displayedNudge.title}
+              </span>
+              <button
+                type="button"
+                onClick={() => dismissNudge(displayedNudge.id)}
+                title="Lembrar mais tarde"
+                className="text-muted-foreground hover:text-foreground -mt-0.5 cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <p className="text-xs text-foreground leading-relaxed mt-1">{displayedNudge.message}</p>
+            <div className="flex flex-wrap items-center gap-1.5 mt-3">
+              <Button
+                size="sm"
+                className="h-7 text-[11px] px-2.5"
+                onClick={() => handleNudgeAction(displayedNudge, displayedNudge.primaryAction)}
+              >
+                {displayedNudge.primaryAction.label}
+              </Button>
+              {displayedNudge.secondaryAction && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 text-[11px] px-2.5"
+                  onClick={() => handleNudgeAction(displayedNudge, displayedNudge.secondaryAction!)}
+                >
+                  {displayedNudge.secondaryAction.label}
+                </Button>
+              )}
+              <button
+                type="button"
+                onClick={muteNudgesFor2Hours}
+                className="ml-auto text-[10px] text-muted-foreground hover:text-foreground underline cursor-pointer"
+              >
+                Silenciar 2h
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div
+            className={cn(
+              "pointer-events-none max-w-[230px] rounded-2xl rounded-br-sm border border-primary/25 bg-card/95 backdrop-blur-md px-3 py-2 text-xs shadow-lg transition-all duration-200",
+              launcherHovered
+                ? "opacity-100 translate-y-0 scale-100"
+                : "opacity-0 translate-y-1 scale-95",
+            )}
+          >
+            <p className="font-semibold text-foreground">
+              {firstName ? `Oi, ${firstName}! 👋` : "Oi! Posso ajudar? 👋"}
+            </p>
+            <p className="text-[11px] text-muted-foreground leading-snug mt-0.5">
+              Pergunte sobre campanhas, preços, regras da empresa ou funções do Atendi!
+            </p>
+          </div>
+        )}
 
         {/* Botão do Mascote Flutuante */}
         <div className="relative">
@@ -463,9 +845,26 @@ export function CopilotFloatingChat() {
             <X className="h-3 w-3" />
           </button>
 
+          {pendingCount > 0 && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setActiveNudge(availableNudges[0] || null);
+              }}
+              title={`${pendingCount} lembrete(s) pendente(s) — clique para ver`}
+              className="absolute -top-1 -right-1 z-10 min-w-[20px] h-5 px-1 rounded-full bg-amber-500 text-white text-[10px] font-bold flex items-center justify-center ring-2 ring-background shadow-md cursor-pointer animate-bounce"
+            >
+              {pendingCount}
+            </button>
+          )}
+
           <button
             type="button"
-            onClick={() => setIsOpen(true)}
+            onClick={() => {
+              setActiveNudge(null);
+              setIsOpen(true);
+            }}
             onMouseEnter={() => setLauncherHovered(true)}
             onMouseLeave={() => setLauncherHovered(false)}
             aria-label="Abrir Atendi Copilot IA"
@@ -478,8 +877,8 @@ export function CopilotFloatingChat() {
             <CopilotMascot
               size="md"
               floating
-              mood={launcherHovered ? "happy" : "idle"}
-              waving={launcherHovered}
+              mood={launcherHovered || activeNudge ? "happy" : "idle"}
+              waving={launcherHovered || Boolean(activeNudge)}
             />
             <span className="absolute bottom-0.5 right-0.5 h-3.5 w-3.5 rounded-full bg-emerald-500 ring-2 ring-background animate-pulse" />
           </button>
@@ -537,6 +936,35 @@ export function CopilotFloatingChat() {
 
           {/* Ações do Header */}
           <div className="flex items-center gap-1">
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={() => {
+                if (mutedUntil > Date.now()) {
+                  setMutedUntil(0);
+                  setLauncherHidden(false);
+                  if (typeof window !== "undefined") {
+                    localStorage.removeItem("atendi_copilot_nudge_muted_until");
+                    localStorage.removeItem("atendi_copilot_fab_hidden");
+                  }
+                  toast.success("Lembretes proativos e mascote reativados!");
+                } else {
+                  muteNudgesFor2Hours();
+                }
+              }}
+              title={
+                mutedUntil > Date.now()
+                  ? "Reativar lembretes proativos e mascote"
+                  : "Silenciar lembretes proativos por 2h"
+              }
+              className="h-7 w-7 text-muted-foreground hover:text-foreground"
+            >
+              {mutedUntil > Date.now() ? (
+                <BellOff className="h-3.5 w-3.5 text-amber-500" />
+              ) : (
+                <Bell className="h-3.5 w-3.5" />
+              )}
+            </Button>
             {messages.length > 0 && (
               <Button
                 variant="ghost"
@@ -616,108 +1044,233 @@ export function CopilotFloatingChat() {
               )}
             </div>
           ) : (
-            messages.map((msg) => (
-              <div
-                key={msg.id}
-                className={`flex flex-col ${msg.role === "user" ? "items-end" : "items-start"}`}
-              >
-                <div
-                  className={`max-w-[90%] rounded-2xl px-3.5 py-2.5 text-xs sm:text-sm shadow-sm ${
-                    msg.role === "user"
-                      ? "bg-primary text-primary-foreground rounded-br-none"
-                      : "bg-card border text-card-foreground rounded-bl-none"
-                  }`}
-                >
-                  {/* Se houver ações executadas pelo MCP (Tool Calling) */}
-                  {msg.executedActions && msg.executedActions.length > 0 && (
-                    <div className="mb-2.5 border-b pb-2">
-                      <div
-                        onClick={() => toggleActions(msg.id)}
-                        className="flex items-center justify-between cursor-pointer text-[11px] font-semibold text-muted-foreground hover:text-foreground transition-colors"
-                      >
-                        <span className="flex items-center gap-1.5">
-                          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
-                          {msg.executedActions.length === 1
-                            ? "1 ação executada no sistema"
-                            : `${msg.executedActions.length} ações executadas no sistema`}
-                        </span>
-                        {expandedActions[msg.id] ? (
-                          <ChevronUp className="h-3 w-3" />
-                        ) : (
-                          <ChevronDown className="h-3 w-3" />
-                        )}
+            messages.map((msg) => {
+              // Card dedicado de chamado proativo do Copilot (visual próprio por categoria + estado de resolução)
+              if (msg.role === "assistant" && msg.nudge) {
+                const style = NUDGE_CATEGORY_STYLE[msg.nudge.category] || NUDGE_CATEGORY_STYLE.task;
+                const CategoryIcon = style.Icon;
+                const isResolved = msg.nudgeStatus === "acted" || msg.nudgeStatus === "dismissed";
+
+                return (
+                  <div
+                    key={msg.id}
+                    className="flex flex-col items-start animate-in fade-in-0 slide-in-from-bottom-2 duration-200"
+                  >
+                    <div
+                      className={cn(
+                        "w-[94%] rounded-2xl rounded-bl-sm border border-l-4 p-3.5 shadow-sm transition-all",
+                        style.stripeClass,
+                        isResolved && "opacity-75",
+                      )}
+                    >
+                      {/* Cabeçalho do chamado com ícone da categoria + badge + horário */}
+                      <div className="flex items-center justify-between gap-2 mb-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <div
+                            className={cn(
+                              "h-6 w-6 rounded-lg flex items-center justify-center shrink-0",
+                              style.iconBgClass,
+                            )}
+                          >
+                            <CategoryIcon className="h-3.5 w-3.5" />
+                          </div>
+                          <span className="text-xs font-semibold text-foreground truncate">
+                            {msg.nudge.title}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <Badge
+                            variant="outline"
+                            className={cn(
+                              "text-[10px] px-1.5 py-0 h-5 font-medium",
+                              style.badgeClass,
+                            )}
+                          >
+                            {style.badge}
+                          </Badge>
+                          <span className="text-[10px] text-muted-foreground">
+                            {formatBubbleTime(msg.createdAt)}
+                          </span>
+                        </div>
                       </div>
 
-                      {expandedActions[msg.id] && (
-                        <div className="mt-2 space-y-1.5 pt-1">
-                          {msg.executedActions.map((act, idx) => (
-                            <div
-                              key={idx}
-                              className="text-[11px] bg-muted/60 border rounded-lg p-2 font-mono"
+                      {/* Texto do lembrete */}
+                      <p className="text-xs sm:text-[13px] text-foreground/90 leading-relaxed whitespace-pre-line">
+                        {msg.nudge.message}
+                      </p>
+
+                      {/* Ações ou selo de estado resolvido */}
+                      {msg.nudgeStatus === "acted" ? (
+                        <div className="mt-2.5 pt-2 border-t border-border/50 flex items-center gap-1.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          <span>Ação iniciada: {msg.nudgeActionLabel || "Concluído"}</span>
+                        </div>
+                      ) : msg.nudgeStatus === "dismissed" ? (
+                        <div className="mt-2.5 pt-2 border-t border-border/50 text-[11px] text-muted-foreground">
+                          Dispensado — voltarei a lembrar em 3h se ainda estiver pendente.
+                        </div>
+                      ) : (
+                        <div className="flex flex-wrap items-center gap-1.5 mt-3 pt-2.5 border-t border-border/50">
+                          <Button
+                            size="sm"
+                            className="h-7 text-[11px] px-3 gap-1 shadow-xs"
+                            onClick={() => handleNudgeAction(msg.nudge!, msg.nudge!.primaryAction)}
+                          >
+                            {msg.nudge.primaryAction.type === "copilot_prompt" ? (
+                              <Sparkles className="h-3 w-3" />
+                            ) : (
+                              <ArrowUpRight className="h-3 w-3" />
+                            )}
+                            {msg.nudge.primaryAction.label}
+                          </Button>
+                          {msg.nudge.secondaryAction && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-7 text-[11px] px-2.5 gap-1 bg-background/80"
+                              onClick={() =>
+                                handleNudgeAction(msg.nudge!, msg.nudge!.secondaryAction!)
+                              }
                             >
-                              <div className="flex items-center justify-between font-semibold text-[10px] text-foreground">
-                                <span className="flex items-center gap-1 text-primary">
-                                  ⚡ {act.tool}
-                                </span>
-                                {act.success ? (
-                                  <span className="text-[9px] text-emerald-600 font-sans font-medium">
-                                    Sucesso
-                                  </span>
-                                ) : (
-                                  <span className="text-[9px] text-destructive font-sans font-medium flex items-center gap-0.5">
-                                    <AlertTriangle className="h-2.5 w-2.5" /> Erro
-                                  </span>
-                                )}
-                              </div>
-                              <p className="text-[10px] text-muted-foreground mt-1 line-clamp-3">
-                                {act.resultSummary}
-                              </p>
-                            </div>
-                          ))}
+                              {msg.nudge.secondaryAction.label}
+                            </Button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => dismissNudge(msg.nudge!.id)}
+                            className="ml-auto text-[11px] text-muted-foreground hover:text-foreground px-1.5 py-0.5 rounded hover:bg-muted/60 transition-colors cursor-pointer"
+                          >
+                            Depois
+                          </button>
                         </div>
                       )}
                     </div>
-                  )}
+                  </div>
+                );
+              }
 
-                  {/* Conteúdo Markdown da Resposta */}
-                  {msg.role === "assistant" ? (
-                    <div className="prose prose-sm dark:prose-invert max-w-none leading-relaxed text-xs sm:text-sm">
-                      <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.content}</ReactMarkdown>
+              return (
+                <div
+                  key={msg.id}
+                  className={`flex flex-col ${msg.role === "user" ? "items-end" : "items-start"}`}
+                >
+                  <div
+                    className={`max-w-[90%] rounded-2xl px-3.5 py-2.5 text-xs sm:text-sm shadow-sm ${
+                      msg.role === "user"
+                        ? "bg-primary text-primary-foreground rounded-br-none"
+                        : "bg-card border text-card-foreground rounded-bl-none"
+                    }`}
+                  >
+                    {/* Se houver ações executadas pelo MCP (Tool Calling) */}
+                    {msg.executedActions && msg.executedActions.length > 0 && (
+                      <div className="mb-2.5 border-b pb-2">
+                        <div
+                          onClick={() => toggleActions(msg.id)}
+                          className="flex items-center justify-between cursor-pointer text-[11px] font-semibold text-muted-foreground hover:text-foreground transition-colors"
+                        >
+                          <span className="flex items-center gap-1.5">
+                            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                            {msg.executedActions.length === 1
+                              ? "1 ação executada no sistema"
+                              : `${msg.executedActions.length} ações executadas no sistema`}
+                          </span>
+                          {expandedActions[msg.id] ? (
+                            <ChevronUp className="h-3 w-3" />
+                          ) : (
+                            <ChevronDown className="h-3 w-3" />
+                          )}
+                        </div>
+
+                        {expandedActions[msg.id] && (
+                          <div className="mt-2 space-y-1.5 pt-1">
+                            {msg.executedActions.map((act, idx) => (
+                              <div
+                                key={idx}
+                                className="text-[11px] bg-muted/60 border rounded-lg p-2 font-mono"
+                              >
+                                <div className="flex items-center justify-between font-semibold text-[10px] text-foreground">
+                                  <span className="flex items-center gap-1 text-primary">
+                                    ⚡ {act.tool}
+                                  </span>
+                                  {act.success ? (
+                                    <span className="text-[9px] text-emerald-600 font-sans font-medium">
+                                      Sucesso
+                                    </span>
+                                  ) : (
+                                    <span className="text-[9px] text-destructive font-sans font-medium flex items-center gap-0.5">
+                                      <AlertTriangle className="h-2.5 w-2.5" /> Erro
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-[10px] text-muted-foreground mt-1 line-clamp-3">
+                                  {act.resultSummary}
+                                </p>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Conteúdo Markdown da Resposta */}
+                    {msg.role === "assistant" ? (
+                      <div className="prose prose-sm dark:prose-invert max-w-none leading-relaxed text-xs sm:text-sm">
+                        <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.content}</ReactMarkdown>
+                      </div>
+                    ) : (
+                      <p className="whitespace-pre-wrap leading-relaxed">{msg.content}</p>
+                    )}
+                  </div>
+
+                  {/* Ações da Mensagem do Assistente */}
+                  {msg.role === "assistant" && (
+                    <div className="flex items-center gap-3 mt-1 px-1 text-[10px] text-muted-foreground">
+                      <button
+                        onClick={() => copyToClipboard(msg.content, msg.id)}
+                        className="hover:text-foreground flex items-center gap-1 transition-colors cursor-pointer"
+                      >
+                        {copiedId === msg.id ? (
+                          <>
+                            <Check className="h-2.5 w-2.5 text-emerald-500" /> Copiado
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-2.5 w-2.5" /> Copiar
+                          </>
+                        )}
+                      </button>
+                      {(targetConvCtx?.id || (screenContext as any)?.conversationId) && (
+                        <button
+                          onClick={() => {
+                            const convId =
+                              targetConvCtx?.id || (screenContext as any)?.conversationId;
+                            const label = targetConvCtx?.name || "esta conversa";
+                            if (confirm(`Enviar esta sugestão agora na conversa com ${label}?`)) {
+                              sendMutation.mutate(
+                                `Use 'buscar_ferramentas("enviar_mensagem_conversa")' e 'executar_ferramenta' para enviar a seguinte mensagem na conversa ${convId}:\n\n${msg.content}`,
+                              );
+                            }
+                          }}
+                          className="hover:text-primary flex items-center gap-1 transition-colors cursor-pointer font-medium"
+                        >
+                          <Send className="h-2.5 w-2.5" /> Enviar na conversa
+                        </button>
+                      )}
                     </div>
-                  ) : (
-                    <p className="whitespace-pre-wrap leading-relaxed">{msg.content}</p>
                   )}
                 </div>
-
-                {/* Ações da Mensagem do Assistente */}
-                {msg.role === "assistant" && (
-                  <div className="flex items-center gap-2 mt-1 px-1 text-[10px] text-muted-foreground">
-                    <button
-                      onClick={() => copyToClipboard(msg.content, msg.id)}
-                      className="hover:text-foreground flex items-center gap-1 transition-colors cursor-pointer"
-                    >
-                      {copiedId === msg.id ? (
-                        <>
-                          <Check className="h-2.5 w-2.5 text-emerald-500" /> Copiado
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="h-2.5 w-2.5" /> Copiar
-                        </>
-                      )}
-                    </button>
-                  </div>
-                )}
-              </div>
-            ))
+              );
+            })
           )}
 
-          {/* Indicador de Carregamento */}
+          {/* Indicador de Carregamento humano */}
           {sendMutation.isPending && (
             <div className="flex items-start gap-2">
               <div className="bg-card border text-card-foreground rounded-2xl rounded-bl-none px-3.5 py-2.5 text-xs shadow-sm flex items-center gap-2 text-muted-foreground">
                 <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
-                <span className="animate-pulse">Consultando MCP e executando...</span>
+                <span className="animate-pulse">
+                  {LOADING_HINTS[loadingHintIdx % LOADING_HINTS.length]}
+                </span>
               </div>
             </div>
           )}

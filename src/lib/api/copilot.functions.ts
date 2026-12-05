@@ -6,6 +6,7 @@ import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { getUserEffectiveMenus } from "@/lib/permissions";
 import type { CopilotContext, CopilotRole } from "@/lib/copilot/types";
 import { runCopilotEngine } from "@/lib/copilot/engine";
+import { getCopilotProactiveNudges } from "@/lib/copilot/proactive-nudges";
 
 // 1. Ação para processar mensagem e executar ações nativas da plataforma
 export const copilotSendMessageAction = createServerFn({ method: "POST" })
@@ -316,4 +317,52 @@ export const copilotTranscribeAudioAction = createServerFn({ method: "POST" })
       text,
       provider,
     };
+  });
+
+// 4. Ação para buscar lembretes proativos reais do usuário (Todoo, SLA, Follow-up, Oportunidades e Tarefas)
+export const copilotGetProactiveNudgesAction = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator(
+    z.object({
+      companyId: z.string().uuid(),
+      selectedUnitId: z.string().uuid().optional().nullable(),
+    }),
+  )
+  .handler(async ({ data, context }) => {
+    const { userId } = context as any;
+    const { companyId, selectedUnitId } = data;
+
+    const { data: profile } = await supabaseAdmin
+      .from("profiles")
+      .select(
+        "id, name, role, has_matriz_access, custom_role_id, allowed_menus, custom_role:company_roles(id, name, allowed_menus, base_role), user_units(unit_id, role)",
+      )
+      .eq("id", userId)
+      .single();
+
+    if (!profile) {
+      return { nudges: [], totalPending: 0 };
+    }
+
+    const effectiveMenus = getUserEffectiveMenus(profile as any);
+    const userRole = (profile.role || "agent") as CopilotRole;
+    let effectiveUnitId = selectedUnitId || null;
+    if (
+      !effectiveUnitId &&
+      !profile.has_matriz_access &&
+      userRole !== "admin_company" &&
+      userRole !== "super_admin"
+    ) {
+      const userUnits = (profile.user_units as any[]) || [];
+      if (userUnits.length > 0) effectiveUnitId = userUnits[0].unit_id;
+    }
+
+    return getCopilotProactiveNudges({
+      companyId,
+      userId,
+      userName: profile.name || "Colaborador",
+      userRole,
+      unitId: effectiveUnitId,
+      allowedMenus: effectiveMenus,
+    });
   });

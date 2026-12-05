@@ -12,6 +12,9 @@ import { intelligenceActions } from "./actions/intelligence";
 import { callsActions } from "./actions/calls";
 import { knowledgeActions } from "./actions/knowledge";
 import { systemHelpActions } from "./actions/system-help";
+import { todooActions } from "./actions/todoo";
+import { ticketsActions } from "./actions/tickets";
+import { aiControlActions } from "./actions/ai-control";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import {
   assertCompanyUnitAccess,
@@ -32,6 +35,9 @@ export const allCopilotActions: CopilotAction[] = [
   ...callsActions,
   ...knowledgeActions,
   ...systemHelpActions,
+  ...todooActions,
+  ...ticketsActions,
+  ...aiControlActions,
 ];
 
 const ACTION_CATEGORY_META: Array<{
@@ -44,8 +50,24 @@ const ACTION_CATEGORY_META: Array<{
     key: "conversas",
     label: "Conversas & WhatsApp",
     summary:
-      "listar/ler conversas, enviar WhatsApp proativo, transferir, encerrar, notas internas e instâncias",
-    names: new Set(conversationsActions.map((a) => a.name)),
+      "listar/ler conversas, enviar WhatsApp proativo, ligar/desligar IA na conversa, transferir, encerrar, notas internas e instâncias",
+    names: new Set([
+      ...conversationsActions.map((a) => a.name),
+      ...aiControlActions.map((a) => a.name),
+    ]),
+  },
+  {
+    key: "todoo",
+    label: "Todoo & Metas",
+    summary:
+      "consultar meta diária/mensal no Todoo e cadastrar novos contatos/indicações direto na meta",
+    names: new Set(todooActions.map((a) => a.name)),
+  },
+  {
+    key: "tickets",
+    label: "Chamados / Tickets",
+    summary: "listar chamados abertos e abrir novos tickets internos",
+    names: new Set(ticketsActions.map((a) => a.name)),
   },
   {
     key: "contatos",
@@ -105,6 +127,7 @@ export const DIRECT_COPILOT_TOOL_NAMES = new Set<string>([
   "buscar_servicos_catalogo",
   "consultar_playbook",
   "consultar_ajuda_sistema",
+  "consultar_conversa",
 ]);
 
 function normalizeSearch(value: string): string {

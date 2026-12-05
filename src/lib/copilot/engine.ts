@@ -132,7 +132,7 @@ ${currentRoute ? `- Tela Atual no Sistema: ${currentRoute}` : ""}
 ${screenContext ? `- Contexto da Tela: ${JSON.stringify(screenContext)}` : ""}
 [CAPACIDADES DISPONÍVEIS PARA ESTE USUÁRIO]
 Ferramentas diretas (chame imediatamente quando precisar):
-- consultar_base_empresa, buscar_servicos_catalogo, consultar_playbook, consultar_ajuda_sistema
+- consultar_base_empresa, buscar_servicos_catalogo, consultar_playbook, consultar_ajuda_sistema, consultar_conversa
 
 Categorias operacionais sob demanda (chame 'buscar_ferramentas' para obter o nome e parâmetros exatos, e depois 'executar_ferramenta'):
 ${capabilityMap || "- Nenhuma ação operacional adicional liberada para este perfil."}
@@ -151,7 +151,7 @@ ${
       : "O usuário é ATENDENTE: você NÃO PODE alterar configurações do sistema nem horários de filiais. Se ele solicitar algo restrito a administradores, recuse educadamente explicando que seu perfil tem foco em atendimento e vendas."
   }
 5. Responda em Português (Brasil) de forma clara, prestativa e objetiva. Use formatação Markdown (tópicos, negrito, tabelas) quando apropriado.
-6. REGRA CRÍTICA para envio de mensagens via WhatsApp (enviar_mensagem_proativa):
+6. REGRA CRÍTICA (SOMENTE ao ENVIAR WhatsApp proativo via enviar_mensagem_proativa — NÃO chame listar_instancias_whatsapp quando o usuário apenas pedir para LER uma conversa com 'consultar_conversa' ou ESCREVER/SUGERIR uma mensagem!):
    - NUNCA use o nome da unidade do contexto (ex: "Visão Matriz", "Serra") como valor do campo "instance_name".
    - O campo "instance_name" deve ser o valor técnico retornado pela ferramenta listar_instancias_whatsapp (campo "instance_name" do resultado).
    - SEMPRE chame listar_instancias_whatsapp PRIMEIRO (filtrando pela unidade desejada com "unidade_nome") para obter o instance_name correto antes de chamar enviar_mensagem_proativa.

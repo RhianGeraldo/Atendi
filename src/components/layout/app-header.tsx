@@ -222,9 +222,6 @@ export function AppHeader({ onMobileMenuToggle }: { onMobileMenuToggle?: () => v
           <span className="hidden sm:inline font-semibold bg-gradient-to-r from-indigo-600 to-emerald-600 dark:from-indigo-400 dark:to-emerald-400 bg-clip-text text-transparent">
             Copilot IA
           </span>
-          <span className="hidden md:inline text-[10px] bg-background/80 border border-border/60 px-1.5 py-0.5 rounded-full text-muted-foreground font-mono">
-            Ctrl+J
-          </span>
         </button>
 
         <DropdownMenu>
