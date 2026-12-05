@@ -31,8 +31,9 @@ import {
   TrendingUp,
   CheckSquare,
   ArrowUpRight,
-  Bell,
-  BellOff,
+  Trophy,
+  Circle,
+  RefreshCw,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -55,6 +56,7 @@ import {
 import type {
   CopilotProactiveNudge,
   CopilotProactiveNudgeAction,
+  CopilotDailyChecklistItem,
 } from "@/lib/copilot/proactive-nudges";
 
 interface ChatMessage {
@@ -158,15 +160,12 @@ export function CopilotFloatingChat() {
       return {};
     }
   });
-  const [mutedUntil, setMutedUntil] = useState<number>(() => {
-    if (typeof window === "undefined") return 0;
-    return Number(localStorage.getItem("atendi_copilot_nudge_muted_until") || "0");
-  });
   const [targetConvCtx, setTargetConvCtx] = useState<{
     id: string;
     name?: string;
   } | null>(null);
   const [loadingHintIdx, setLoadingHintIdx] = useState(0);
+  const [checklistCollapsed, setChecklistCollapsed] = useState(false);
 
   const LOADING_HINTS = [
     "Analisando suas informações...",
@@ -177,6 +176,7 @@ export function CopilotFloatingChat() {
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const hasShownInitialNudgeRef = useRef(false);
+  const prevChecklistPendingRef = useRef<number | null>(null);
 
   // Estados e referências para gravação e transcrição de áudio
   const [isRecording, setIsRecording] = useState(false);
@@ -413,12 +413,17 @@ export function CopilotFloatingChat() {
     },
   });
 
-  // Buscar lembretes proativos reais do usuário (atualiza a cada 10 min, custo zero de LLM)
-  const { data: proactiveData } = useQuery({
+  // Buscar lembretes proativos e Checklist Vivo do Dia (atualiza a cada 5 min e ao focar a aba, custo zero de LLM)
+  const {
+    data: proactiveData,
+    refetch: refetchProactive,
+    isFetching: isRefreshingProactive,
+  } = useQuery({
     queryKey: ["copilot-proactive-nudges", activeCompanyId, profile?.id, selectedUnitId],
     enabled: !!activeCompanyId && !!profile?.id,
-    refetchInterval: 10 * 60 * 1000,
-    staleTime: 5 * 60 * 1000,
+    refetchInterval: 5 * 60 * 1000,
+    staleTime: 60 * 1000,
+    refetchOnWindowFocus: true,
     queryFn: async () => {
       return copilotGetProactiveNudgesAction({
         data: {
@@ -428,6 +433,27 @@ export function CopilotFloatingChat() {
       });
     },
   });
+
+  // Atualiza o checklist sempre que o usuário abrir o Copilot
+  useEffect(() => {
+    if (isOpen && activeCompanyId && profile?.id) {
+      refetchProactive();
+    }
+  }, [isOpen, activeCompanyId, profile?.id, refetchProactive]);
+
+  const dailyChecklist: CopilotDailyChecklistItem[] = useMemo(
+    () => proactiveData?.dailyChecklist || [],
+    [proactiveData?.dailyChecklist],
+  );
+  const checklistTotal = dailyChecklist.length;
+  const checklistDone = useMemo(
+    () => dailyChecklist.filter((i) => i.completed).length,
+    [dailyChecklist],
+  );
+  const checklistPending = checklistTotal - checklistDone;
+  const checklistPercent =
+    checklistTotal > 0 ? Math.round((checklistDone / checklistTotal) * 100) : 0;
+  const allChecklistDone = checklistTotal > 0 && checklistPending === 0;
 
   const availableNudges = useMemo(
     () =>
@@ -440,10 +466,46 @@ export function CopilotFloatingChat() {
     [proactiveData?.nudges, dismissedNudges],
   );
 
-  // Quando o usuário abre o Copilot pela 1ª vez no dia e há pendências, envia o Briefing de Bom Dia;
-  // caso contrário, envia o lembrete mais urgente no final da conversa como se estivesse chamando agora!
+  const dayGreeting = useMemo(() => {
+    const hour = Number(
+      new Intl.DateTimeFormat("en-GB", {
+        timeZone: "America/Sao_Paulo",
+        hour: "2-digit",
+        hour12: false,
+      }).format(new Date()),
+    );
+    return hour < 12 ? "Bom dia" : hour < 18 ? "Boa tarde" : "Boa noite";
+  }, []);
+
+  const motivationalQuote = useMemo(() => {
+    const quotes = [
+      "Você mandou super bem hoje! Todas as prioridades do seu dia estão em dia. Continue brilhando!",
+      "Missão cumprida! Seu foco e dedicação hoje fizeram toda a diferença para os clientes.",
+      "Dia 100% concluído! Orgulho do seu ritmo — aproveite o resto do expediente com tranquilidade.",
+      "Excelente trabalho! Tudo organizado e respondido no prazo. Você está arrasando!",
+    ];
+    const dayNum = Number(
+      new Intl.DateTimeFormat("en-GB", {
+        timeZone: "America/Sao_Paulo",
+        day: "2-digit",
+      }).format(new Date()),
+    );
+    return quotes[dayNum % quotes.length];
+  }, []);
+
+  // Celebra no chat (1x por dia) quando o usuário zera pendências reais do dia
+  // (evita disparar parabéns prematuro para quem só tem o item padrão "Atendimentos em dia" sem ter concluído algo)
   useEffect(() => {
-    if (!isOpen || availableNudges.length === 0) return;
+    const prevPending = prevChecklistPendingRef.current;
+    prevChecklistPendingRef.current = checklistTotal > 0 ? checklistPending : null;
+
+    if (!isOpen || !allChecklistDone || !activeCompanyId || !profile?.id) return;
+
+    const justFinishedLastTask = prevPending !== null && prevPending > 0 && checklistPending === 0;
+    const hasCompletedRealWorkToday = dailyChecklist.some(
+      (item) => item.completed && item.id !== "chk_sla",
+    );
+    if (!justFinishedLastTask && !hasCompletedRealWorkToday) return;
 
     const todayKey = new Intl.DateTimeFormat("en-CA", {
       timeZone: "America/Sao_Paulo",
@@ -451,57 +513,36 @@ export function CopilotFloatingChat() {
       month: "2-digit",
       day: "2-digit",
     }).format(new Date());
-    const briefingKey = `atendi_copilot_briefing_${profile?.id || "guest"}_${activeCompanyId || "default"}_${todayKey}`;
-    const alreadyBriefed =
-      typeof window !== "undefined" && localStorage.getItem(briefingKey) === "true";
+    const celebratedKey = `atendi_copilot_celebrated_${profile.id}_${activeCompanyId}_${todayKey}`;
+    const alreadyCelebrated =
+      typeof window !== "undefined" && localStorage.getItem(celebratedKey) === "true";
+    if (alreadyCelebrated) return;
 
-    if (!alreadyBriefed && availableNudges.length > 1) {
-      if (typeof window !== "undefined") localStorage.setItem(briefingKey, "true");
-      const firstNudge = availableNudges[0];
-      const hour = Number(
-        new Intl.DateTimeFormat("en-GB", {
-          timeZone: "America/Sao_Paulo",
-          hour: "2-digit",
-          hour12: false,
-        }).format(new Date()),
-      );
-      const greeting = hour < 12 ? "Bom dia" : hour < 18 ? "Boa tarde" : "Boa noite";
-      const summaryLines = availableNudges
-        .slice(0, 4)
-        .map((n) => `• ${n.title}: ${n.message.replace(/^[^,]+,\s*/i, "")}`)
-        .join("\n");
+    if (typeof window !== "undefined") localStorage.setItem(celebratedKey, "true");
+    setMessages((prev) => [
+      ...prev,
+      {
+        id: `celebration_${todayKey}_${Date.now()}`,
+        role: "assistant",
+        content: `🎉 **Parabéns, ${firstName || "equipe"}! Você concluiu todas as prioridades de hoje!**\n\n${motivationalQuote} ✨`,
+        createdAt: Date.now(),
+      },
+    ]);
+  }, [
+    isOpen,
+    allChecklistDone,
+    checklistTotal,
+    checklistPending,
+    dailyChecklist,
+    activeCompanyId,
+    profile?.id,
+    firstName,
+    motivationalQuote,
+  ]);
 
-      const briefingNudge: CopilotProactiveNudge = {
-        id: `briefing_${todayKey}`,
-        category: firstNudge.category,
-        priority: 0,
-        title: `${greeting}, ${firstName || "por aqui"}! Resumo do seu dia`,
-        message: `Separei ${availableNudges.length} prioridades para você agora:\n${summaryLines}`,
-        conversationId: firstNudge.conversationId,
-        contactName: firstNudge.contactName,
-        primaryAction: {
-          label: `Começar: ${firstNudge.primaryAction.label}`,
-          type: firstNudge.primaryAction.type,
-          prompt: firstNudge.primaryAction.prompt,
-          route: firstNudge.primaryAction.route,
-        },
-      };
-
-      setMessages((prev) => {
-        if (prev.some((m) => m.nudge?.id === briefingNudge.id)) return prev;
-        return [
-          ...prev,
-          {
-            id: `briefing_${todayKey}_${Date.now()}`,
-            role: "assistant",
-            content: briefingNudge.message,
-            nudge: briefingNudge,
-            createdAt: Date.now(),
-          },
-        ];
-      });
-      return;
-    }
+  // Quando o usuário abre o Copilot e há pendências, envia o lembrete mais urgente no final da conversa
+  useEffect(() => {
+    if (!isOpen || availableNudges.length === 0) return;
 
     const nextNudge = availableNudges[0];
     if (!nextNudge) return;
@@ -518,12 +559,11 @@ export function CopilotFloatingChat() {
         },
       ];
     });
-  }, [isOpen, availableNudges, activeCompanyId, profile?.id, firstName]);
+  }, [isOpen, availableNudges]);
 
   // Agendador semi-aleatório de lembretes proativos (1º após ~20s, depois a cada 15-35 min)
   useEffect(() => {
     if (isOpen || launcherHidden || availableNudges.length === 0) return;
-    if (mutedUntil > Date.now()) return;
 
     let timer: ReturnType<typeof setTimeout> | null = null;
     const scheduleNext = (delayMs: number) => {
@@ -574,7 +614,7 @@ export function CopilotFloatingChat() {
     return () => {
       if (timer) clearTimeout(timer);
     };
-  }, [isOpen, launcherHidden, availableNudges, mutedUntil, activeNudge]);
+  }, [isOpen, launcherHidden, availableNudges, activeNudge]);
 
   // Mutação para envio de mensagem e execução das ferramentas MCP
   const sendMutation = useMutation({
@@ -686,7 +726,36 @@ export function CopilotFloatingChat() {
   const isConversationsRoute = currentRoute.startsWith("/conversations");
 
   const activeMood: CopilotMascotMood =
-    isRecording || isTranscribing ? "listening" : sendMutation.isPending ? "thinking" : "idle";
+    isRecording || isTranscribing
+      ? "listening"
+      : sendMutation.isPending
+        ? "thinking"
+        : allChecklistDone
+          ? "happy"
+          : "idle";
+
+  const handleChecklistAction = (item: CopilotDailyChecklistItem) => {
+    const action = item.action;
+    if (!action) return;
+    if (item.conversationId) {
+      setTargetConvCtx({ id: item.conversationId, name: item.contactName });
+    }
+    if (action.type === "navigate" && action.route) {
+      if (action.route.startsWith("/conversations?c=")) {
+        const convId = action.route.split("=")[1];
+        navigate({ to: "/conversations", search: { c: convId } as any });
+      } else {
+        navigate({ to: action.route as any });
+      }
+      return;
+    }
+    if (action.type === "copilot_prompt" && action.prompt) {
+      setIsOpen(true);
+      setTimeout(() => {
+        sendMutation.mutate(action.prompt!);
+      }, 150);
+    }
+  };
 
   const dismissNudge = (nudgeId: string) => {
     const next = { ...dismissedNudges, [nudgeId]: Date.now() };
@@ -702,16 +771,6 @@ export function CopilotFloatingChat() {
     if (typeof window !== "undefined") {
       localStorage.setItem("atendi_copilot_nudge_dismissed", JSON.stringify(next));
     }
-  };
-
-  const muteNudgesFor2Hours = () => {
-    const until = Date.now() + 2 * 60 * 60 * 1000;
-    setMutedUntil(until);
-    setActiveNudge(null);
-    if (typeof window !== "undefined") {
-      localStorage.setItem("atendi_copilot_nudge_muted_until", String(until));
-    }
-    toast.info("Lembretes do Copilot silenciados por 2 horas.");
   };
 
   const handleNudgeAction = (nudge: CopilotProactiveNudge, action: CopilotProactiveNudgeAction) => {
@@ -763,7 +822,7 @@ export function CopilotFloatingChat() {
     if (launcherHidden) return null;
 
     const displayedNudge = activeNudge || (launcherHovered ? availableNudges[0] || null : null);
-    const pendingCount = availableNudges.length;
+    const pendingCount = checklistPending > 0 ? checklistPending : availableNudges.length;
 
     return (
       <div
@@ -807,13 +866,6 @@ export function CopilotFloatingChat() {
                   {displayedNudge.secondaryAction.label}
                 </Button>
               )}
-              <button
-                type="button"
-                onClick={muteNudgesFor2Hours}
-                className="ml-auto text-[10px] text-muted-foreground hover:text-foreground underline cursor-pointer"
-              >
-                Silenciar 2h
-              </button>
             </div>
           </div>
         ) : (
@@ -826,10 +878,16 @@ export function CopilotFloatingChat() {
             )}
           >
             <p className="font-semibold text-foreground">
-              {firstName ? `Oi, ${firstName}! 👋` : "Oi! Posso ajudar? 👋"}
+              {allChecklistDone
+                ? `Dia concluído${firstName ? `, ${firstName}` : ""}! 🎉`
+                : firstName
+                  ? `Oi, ${firstName}! 👋`
+                  : "Oi! Posso ajudar? 👋"}
             </p>
             <p className="text-[11px] text-muted-foreground leading-snug mt-0.5">
-              Pergunte sobre campanhas, preços, regras da empresa ou funções do Atendi!
+              {allChecklistDone
+                ? "Todas as prioridades de hoje estão em dia. Excelente trabalho!"
+                : "Pergunte sobre campanhas, preços, regras da empresa ou funções do Atendi!"}
             </p>
           </div>
         )}
@@ -936,35 +994,23 @@ export function CopilotFloatingChat() {
 
           {/* Ações do Header */}
           <div className="flex items-center gap-1">
-            <Button
-              variant="ghost"
-              size="icon"
-              onClick={() => {
-                if (mutedUntil > Date.now()) {
-                  setMutedUntil(0);
+            {launcherHidden && (
+              <Button
+                variant="ghost"
+                size="icon"
+                onClick={() => {
                   setLauncherHidden(false);
                   if (typeof window !== "undefined") {
-                    localStorage.removeItem("atendi_copilot_nudge_muted_until");
                     localStorage.removeItem("atendi_copilot_fab_hidden");
                   }
-                  toast.success("Lembretes proativos e mascote reativados!");
-                } else {
-                  muteNudgesFor2Hours();
-                }
-              }}
-              title={
-                mutedUntil > Date.now()
-                  ? "Reativar lembretes proativos e mascote"
-                  : "Silenciar lembretes proativos por 2h"
-              }
-              className="h-7 w-7 text-muted-foreground hover:text-foreground"
-            >
-              {mutedUntil > Date.now() ? (
-                <BellOff className="h-3.5 w-3.5 text-amber-500" />
-              ) : (
-                <Bell className="h-3.5 w-3.5" />
-              )}
-            </Button>
+                  toast.success("Mascote flutuante reativado!");
+                }}
+                title="Mostrar mascote flutuante"
+                className="h-7 w-7 text-muted-foreground hover:text-foreground"
+              >
+                <Bot className="h-3.5 w-3.5" />
+              </Button>
+            )}
             {messages.length > 0 && (
               <Button
                 variant="ghost"
@@ -1000,6 +1046,146 @@ export function CopilotFloatingChat() {
             </Button>
           </div>
         </div>
+
+        {/* Checklist Vivo do Dia (acompanha até concluir 100% + motivação ao finalizar) */}
+        {checklistTotal > 0 && (
+          <div
+            className={cn(
+              "border-b px-3.5 py-2.5 transition-colors",
+              allChecklistDone
+                ? "bg-gradient-to-r from-emerald-500/10 via-amber-500/10 to-emerald-500/10 border-emerald-500/25"
+                : "bg-muted/35 border-border",
+            )}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setChecklistCollapsed((v) => !v)}
+                className="flex items-center gap-2 min-w-0 text-left cursor-pointer group flex-1"
+              >
+                {allChecklistDone ? (
+                  <div className="h-6 w-6 rounded-lg bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                    <Trophy className="h-3.5 w-3.5" />
+                  </div>
+                ) : (
+                  <div className="h-6 w-6 rounded-lg bg-primary/15 text-primary flex items-center justify-center shrink-0">
+                    <CheckSquare className="h-3.5 w-3.5" />
+                  </div>
+                )}
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-xs font-semibold text-foreground truncate">
+                      {allChecklistDone
+                        ? `Dia concluído${firstName ? `, ${firstName}` : ""}! 🎉`
+                        : `${dayGreeting}${firstName ? `, ${firstName}` : ""}! Checklist do dia`}
+                    </span>
+                    <Badge
+                      variant="outline"
+                      className={cn(
+                        "text-[10px] px-1.5 py-0 h-4 font-semibold shrink-0",
+                        allChecklistDone
+                          ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                          : "border-primary/30 bg-primary/10 text-primary",
+                      )}
+                    >
+                      {checklistDone}/{checklistTotal}
+                    </Badge>
+                  </div>
+                </div>
+                {checklistCollapsed ? (
+                  <ChevronDown className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                ) : (
+                  <ChevronUp className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                )}
+              </button>
+
+              <Button
+                variant="ghost"
+                size="icon"
+                onClick={() => refetchProactive()}
+                disabled={isRefreshingProactive}
+                title="Atualizar progresso do dia"
+                className="h-6 w-6 text-muted-foreground hover:text-foreground shrink-0"
+              >
+                <RefreshCw className={cn("h-3 w-3", isRefreshingProactive && "animate-spin")} />
+              </Button>
+            </div>
+
+            {/* Barra de progresso */}
+            <div className="mt-2 h-1.5 w-full rounded-full bg-muted overflow-hidden">
+              <div
+                className={cn(
+                  "h-full rounded-full transition-all duration-500",
+                  allChecklistDone ? "bg-emerald-500" : "bg-primary",
+                )}
+                style={{ width: `${checklistPercent}%` }}
+              />
+            </div>
+
+            {/* Mensagem motivacional quando 100% concluído */}
+            {allChecklistDone && (
+              <p className="mt-2 text-[11px] text-emerald-700 dark:text-emerald-300 leading-snug font-medium">
+                {motivationalQuote}
+              </p>
+            )}
+
+            {/* Lista de itens do checklist */}
+            {!checklistCollapsed && (
+              <div className="mt-2 space-y-1 max-h-[168px] overflow-y-auto pr-0.5">
+                {dailyChecklist.map((item) => (
+                  <div
+                    key={item.id}
+                    className={cn(
+                      "flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-[11px] transition-colors",
+                      item.completed
+                        ? "bg-emerald-500/[0.06] text-muted-foreground"
+                        : "bg-card/85 border border-border/60 text-foreground",
+                    )}
+                  >
+                    <div className="flex items-start gap-2 min-w-0 flex-1">
+                      {item.completed ? (
+                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500 shrink-0 mt-0.5" />
+                      ) : (
+                        <Circle className="h-3.5 w-3.5 text-primary/70 shrink-0 mt-0.5" />
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className={cn(
+                              "font-medium truncate",
+                              item.completed && "line-through text-muted-foreground",
+                            )}
+                          >
+                            {item.title}
+                          </span>
+                          {item.progressText && (
+                            <span className="text-[10px] text-muted-foreground shrink-0">
+                              ({item.progressText})
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[10px] text-muted-foreground truncate">
+                          {item.subtitle}
+                        </p>
+                      </div>
+                    </div>
+
+                    {!item.completed && item.action && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-6 px-2 text-[10px] shrink-0 bg-background hover:bg-primary hover:text-primary-foreground"
+                        onClick={() => handleChecklistAction(item)}
+                      >
+                        {item.action.label}
+                      </Button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Área de Mensagens */}
         <div

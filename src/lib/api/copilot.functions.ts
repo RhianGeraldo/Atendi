@@ -341,7 +341,7 @@ export const copilotGetProactiveNudgesAction = createServerFn({ method: "POST" }
       .single();
 
     if (!profile) {
-      return { nudges: [], totalPending: 0 };
+      return { nudges: [], dailyChecklist: [], totalPending: 0 };
     }
 
     const effectiveMenus = getUserEffectiveMenus(profile as any);

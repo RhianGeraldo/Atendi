@@ -20,6 +20,18 @@ export interface CopilotProactiveNudge {
   secondaryAction?: CopilotProactiveNudgeAction;
 }
 
+export interface CopilotDailyChecklistItem {
+  id: string;
+  category: "sla" | "todoo" | "followup" | "opportunity" | "task";
+  title: string;
+  subtitle: string;
+  completed: boolean;
+  progressText?: string;
+  conversationId?: string;
+  contactName?: string;
+  action?: CopilotProactiveNudgeAction;
+}
+
 function getBrasiliaDateParts(now = new Date()) {
   const fmt = new Intl.DateTimeFormat("en-CA", {
     timeZone: "America/Sao_Paulo",
@@ -82,7 +94,11 @@ export async function getCopilotProactiveNudges({
   userRole: string;
   unitId: string | null;
   allowedMenus: string[];
-}): Promise<{ nudges: CopilotProactiveNudge[]; totalPending: number }> {
+}): Promise<{
+  nudges: CopilotProactiveNudge[];
+  dailyChecklist: CopilotDailyChecklistItem[];
+  totalPending: number;
+}> {
   const firstName = userName?.trim().split(/\s+/)[0] || "Olá";
   const isAdmin = userRole === "admin_company" || userRole === "super_admin";
   const canSee = (menu: string) => isAdmin || allowedMenus.includes(menu);
@@ -97,8 +113,11 @@ export async function getCopilotProactiveNudges({
   const [
     todooGoalRes,
     todooMonthCapturesRes,
+    todooLeadsRes,
     tasksRes,
+    completedTasksTodayRes,
     waitingConvsRes,
+    unitWaitingConvsRes,
     followupConvsRes,
     stalledOppsRes,
     activeConvsForOppRes,
@@ -122,6 +141,22 @@ export async function getCopilotProactiveNudges({
           .gte("created_at", br.monthStartIso)
       : Promise.resolve({ data: [] }),
 
+    // 2b. Leads do "Meu Dia" no Todoo atribuídos ao usuário (campanhas ativas)
+    canSee("todoo")
+      ? (supabaseAdmin.from("todoo_leads") as any)
+          .select(
+            "id, contact_name, status, last_interaction_at, campaign:todoo_campaigns!inner(title, status)",
+          )
+          .eq("company_id", companyId)
+          .eq("assigned_user_id", userId)
+          .eq("campaign.status", "active")
+          .or(
+            `status.in.(pending,contacted,quoted,callback),last_interaction_at.gte.${br.dayStartIso}`,
+          )
+          .order("last_interaction_at", { ascending: false, nullsFirst: false })
+          .limit(500)
+      : Promise.resolve({ data: [] }),
+
     // 3. Tarefas pendentes atrasadas ou vencendo hoje
     canSee("tasks")
       ? supabaseAdmin
@@ -132,7 +167,20 @@ export async function getCopilotProactiveNudges({
           .neq("status", "completed")
           .lte("due_date", br.dayEndIso)
           .order("due_date", { ascending: true })
-          .limit(5)
+          .limit(10)
+      : Promise.resolve({ data: [] }),
+
+    // 3b. Tarefas de hoje já concluídas pelo usuário (para manter o item marcado como feito no checklist)
+    canSee("tasks")
+      ? supabaseAdmin
+          .from("tasks")
+          .select("id")
+          .eq("company_id", companyId)
+          .eq("assigned_to", userId)
+          .eq("status", "completed")
+          .gte("due_date", br.dayStartIso)
+          .lte("due_date", br.dayEndIso)
+          .limit(20)
       : Promise.resolve({ data: [] }),
 
     // 4. Conversas atribuídas ao usuário com cliente esperando resposta há > 10 min (somente contatos, sem grupos)
@@ -145,6 +193,23 @@ export async function getCopilotProactiveNudges({
           .eq("company_id", companyId)
           .eq("assigned_agent_id", userId)
           .in("status", ["active", "waiting"])
+          .gt("unread_count", 0)
+          .lte("last_message_at", tenMinAgoIso)
+          .order("last_message_at", { ascending: true })
+          .limit(8)
+      : Promise.resolve({ data: [] }),
+
+    // 4b. Conversas na fila de espera da unidade sem atendente atribuído (para atendentes de unidade)
+    canSee("conversations") && unitId
+      ? supabaseAdmin
+          .from("conversations")
+          .select(
+            "id, remote_id, channel, last_message_at, unread_count, contact_id, contacts(name, phone)",
+          )
+          .eq("company_id", companyId)
+          .eq("unit_id", unitId)
+          .is("assigned_agent_id", null)
+          .eq("status", "waiting")
           .gt("unread_count", 0)
           .lte("last_message_at", tenMinAgoIso)
           .order("last_message_at", { ascending: true })
@@ -201,41 +266,138 @@ export async function getCopilotProactiveNudges({
   ]);
 
   const nudges: CopilotProactiveNudge[] = [];
+  const dailyChecklist: CopilotDailyChecklistItem[] = [];
 
   // A. SLA: Cliente esperando resposta agora (Prioridade 1 — somente contatos, nunca grupos)
-  const waitingConvs = ((waitingConvsRes.data as any[]) || []).filter(
-    (c) => !isGroupConversation(c),
-  );
-  if (waitingConvs.length > 0) {
-    const first = waitingConvs[0];
-    const clientName = first.contacts?.name || first.contacts?.phone || "um cliente";
-    const waitStr = first.last_message_at
-      ? formatWaitDuration(first.last_message_at)
-      : "alguns minutos";
-    const extraCount = waitingConvs.length > 1 ? ` (+${waitingConvs.length - 1} aguardando)` : "";
+  const seenWaitingIds = new Set<string>();
+  const waitingConvs = [
+    ...((waitingConvsRes.data as any[]) || []),
+    ...((unitWaitingConvsRes.data as any[]) || []),
+  ]
+    .filter((c) => {
+      if (!c?.id || seenWaitingIds.has(c.id) || isGroupConversation(c)) return false;
+      seenWaitingIds.add(c.id);
+      return true;
+    })
+    .sort(
+      (a, b) =>
+        new Date(a.last_message_at || 0).getTime() - new Date(b.last_message_at || 0).getTime(),
+    );
 
-    nudges.push({
-      id: `sla_${first.id}`,
-      category: "sla",
-      priority: 1,
-      title: "Cliente esperando sua resposta!",
-      message: `${firstName}, ${clientName} está aguardando sua resposta há ${waitStr}${extraCount}. Vamos responder agora?`,
-      conversationId: first.id,
-      contactName: clientName,
-      primaryAction: {
+  if (canSee("conversations")) {
+    if (waitingConvs.length > 0) {
+      const first = waitingConvs[0];
+      const clientName = first.contacts?.name || first.contacts?.phone || "um cliente";
+      const waitStr = first.last_message_at
+        ? formatWaitDuration(first.last_message_at)
+        : "alguns minutos";
+      const extraCount = waitingConvs.length > 1 ? ` (+${waitingConvs.length - 1} aguardando)` : "";
+
+      const openConvAction: CopilotProactiveNudgeAction = {
         label: "Abrir conversa",
         type: "navigate",
         route: `/conversations?c=${first.id}`,
-      },
-      secondaryAction: {
-        label: "Sugerir resposta",
-        type: "copilot_prompt",
-        prompt: `Chame 'consultar_conversa' com conversa_id "${first.id}" para ler o histórico com ${clientName} e apenas redija (SEM enviar ainda) uma sugestão de resposta curta e acolhedora usando a Base da Empresa e as campanhas vigentes.`,
-      },
-    });
+      };
+
+      nudges.push({
+        id: `sla_${first.id}`,
+        category: "sla",
+        priority: 1,
+        title: "Cliente esperando sua resposta!",
+        message: `${firstName}, ${clientName} está aguardando sua resposta há ${waitStr}${extraCount}. Vamos responder agora?`,
+        conversationId: first.id,
+        contactName: clientName,
+        primaryAction: openConvAction,
+        secondaryAction: {
+          label: "Sugerir resposta",
+          type: "copilot_prompt",
+          prompt: `Chame 'consultar_conversa' com conversa_id "${first.id}" para ler o histórico com ${clientName} e apenas redija (SEM enviar ainda) uma sugestão de resposta curta e acolhedora usando a Base da Empresa e as campanhas vigentes.`,
+        },
+      });
+
+      dailyChecklist.push({
+        id: "chk_sla",
+        category: "sla",
+        title: "Responder clientes aguardando",
+        subtitle: `${clientName} há ${waitStr}${extraCount}`,
+        completed: false,
+        progressText: `${waitingConvs.length} na fila`,
+        conversationId: first.id,
+        contactName: clientName,
+        action: {
+          label: "Atender",
+          type: "navigate",
+          route: `/conversations?c=${first.id}`,
+        },
+      });
+    } else {
+      dailyChecklist.push({
+        id: "chk_sla",
+        category: "sla",
+        title: "Atendimentos em dia",
+        subtitle: "Nenhum cliente aguardando resposta agora",
+        completed: true,
+      });
+    }
   }
 
-  // B. Meta do Todoo hoje (Prioridade 2)
+  // B1. Leads do "Meu Dia" no Todoo (Prioridade 2)
+  const todooLeads = (todooLeadsRes.data as any[]) || [];
+  if (canSee("todoo") && todooLeads.length > 0) {
+    const doneTodayLeads = todooLeads.filter(
+      (l) => l.last_interaction_at && l.last_interaction_at >= br.dayStartIso,
+    );
+    const pendingTodayLeads = todooLeads.filter(
+      (l) =>
+        ["pending", "contacted", "quoted", "callback"].includes(l.status) &&
+        (!l.last_interaction_at || l.last_interaction_at < br.dayStartIso),
+    );
+    const totalDayLeads = doneTodayLeads.length + pendingTodayLeads.length;
+
+    if (totalDayLeads > 0) {
+      if (pendingTodayLeads.length > 0) {
+        const firstLead = pendingTodayLeads[0];
+        const leadName = firstLead.contact_name || "um lead";
+        dailyChecklist.push({
+          id: "chk_todoo_leads",
+          category: "todoo",
+          title: "Meu Dia no Todoo",
+          subtitle: `${pendingTodayLeads.length} lead${pendingTodayLeads.length > 1 ? "s" : ""} pendente${pendingTodayLeads.length > 1 ? "s" : ""} (ex: ${leadName})`,
+          completed: false,
+          progressText: `${doneTodayLeads.length}/${totalDayLeads}`,
+          action: {
+            label: "Ir ao Todoo",
+            type: "navigate",
+            route: "/todoo",
+          },
+        });
+
+        nudges.push({
+          id: `todoo_leads_${br.dateKey}`,
+          category: "todoo",
+          priority: 2,
+          title: "Leads pendentes no Meu Dia",
+          message: `${firstName}, você tem ${pendingTodayLeads.length} lead${pendingTodayLeads.length > 1 ? "s" : ""} no Meu Dia do Todoo aguardando contato hoje (${doneTodayLeads.length}/${totalDayLeads} trabalhados).`,
+          primaryAction: {
+            label: "Abrir Meu Dia",
+            type: "navigate",
+            route: "/todoo",
+          },
+        });
+      } else {
+        dailyChecklist.push({
+          id: "chk_todoo_leads",
+          category: "todoo",
+          title: "Meu Dia no Todoo",
+          subtitle: `${doneTodayLeads.length} lead${doneTodayLeads.length > 1 ? "s" : ""} trabalhado${doneTodayLeads.length > 1 ? "s" : ""} hoje!`,
+          completed: true,
+          progressText: `${doneTodayLeads.length}/${totalDayLeads}`,
+        });
+      }
+    }
+  }
+
+  // B2. Meta de cadastros do Todoo hoje (Prioridade 2)
   const goal = todooGoalRes.data as any;
   if (goal && Number(goal.target_contacts) > 0) {
     const captures = (todooMonthCapturesRes.data as any[]) || [];
@@ -267,6 +429,30 @@ export async function getCopilotProactiveNudges({
             "Quero cadastrar um novo contato no Todoo agora (usando 'cadastrar_contato_todoo'). Me pergunte o nome, telefone e se é prospecção ou indicação para eu registrar na minha meta.",
         },
       });
+
+      dailyChecklist.push({
+        id: "chk_todoo_goal",
+        category: "todoo",
+        title: "Meta de cadastros no Todoo",
+        subtitle: `Faltam ${missingToday} cadastro${missingToday > 1 ? "s" : ""} hoje`,
+        completed: false,
+        progressText: `${doneToday}/${todayTarget}`,
+        action: {
+          label: "Cadastrar",
+          type: "copilot_prompt",
+          prompt:
+            "Quero cadastrar um novo contato no Todoo agora (usando 'cadastrar_contato_todoo'). Me pergunte o nome, telefone e se é prospecção ou indicação para eu registrar na minha meta.",
+        },
+      });
+    } else {
+      dailyChecklist.push({
+        id: "chk_todoo_goal",
+        category: "todoo",
+        title: "Meta de cadastros no Todoo",
+        subtitle: "Meta de hoje batida!",
+        completed: true,
+        progressText: `${doneToday}/${todayTarget}`,
+      });
     }
   }
 
@@ -289,6 +475,7 @@ export async function getCopilotProactiveNudges({
       if (lastMsg && lastMsg.sender_type === "agent") {
         const clientName = conv.contacts?.name || conv.contacts?.phone || "a cliente";
         const sinceStr = formatWaitDuration(lastMsg.created_at);
+        const followupPrompt = `Chame 'consultar_conversa' com conversa_id "${conv.id}" para ler o histórico com ${clientName} e apenas escreva (SEM enviar ainda) uma sugestão curta de mensagem de follow-up para reengajar usando nossas campanhas vigentes, sem ser invasiva.`;
         nudges.push({
           id: `followup_${conv.id}`,
           category: "followup",
@@ -300,12 +487,27 @@ export async function getCopilotProactiveNudges({
           primaryAction: {
             label: "Gerar follow-up",
             type: "copilot_prompt",
-            prompt: `Chame 'consultar_conversa' com conversa_id "${conv.id}" para ler o histórico com ${clientName} e apenas escreva (SEM enviar ainda) uma sugestão curta de mensagem de follow-up para reengajar usando nossas campanhas vigentes, sem ser invasiva.`,
+            prompt: followupPrompt,
           },
           secondaryAction: {
             label: "Abrir conversa",
             type: "navigate",
             route: `/conversations?c=${conv.id}`,
+          },
+        });
+
+        dailyChecklist.push({
+          id: `chk_followup_${conv.id}`,
+          category: "followup",
+          title: `Follow-up com ${clientName}`,
+          subtitle: `Sem resposta há ${sinceStr}`,
+          completed: false,
+          conversationId: conv.id,
+          contactName: clientName,
+          action: {
+            label: "Gerar msg",
+            type: "copilot_prompt",
+            prompt: followupPrompt,
           },
         });
         break;
@@ -334,6 +536,7 @@ export async function getCopilotProactiveNudges({
       if (convWithoutOpp) {
         const clientName =
           convWithoutOpp.contacts?.name || convWithoutOpp.contacts?.phone || "essa cliente";
+        const createOppPrompt = `Chame 'consultar_conversa' com conversa_id "${convWithoutOpp.id}" para entender o interesse de ${clientName} e depois use 'buscar_ferramentas("crm")' + 'executar_ferramenta' para criar a oportunidade dela no funil de vendas.`;
         nudges.push({
           id: `create_opp_${convWithoutOpp.contact_id}`,
           category: "opportunity",
@@ -343,12 +546,25 @@ export async function getCopilotProactiveNudges({
           primaryAction: {
             label: "Criar com IA",
             type: "copilot_prompt",
-            prompt: `Chame 'consultar_conversa' com conversa_id "${convWithoutOpp.id}" para entender o interesse de ${clientName} e depois use 'buscar_ferramentas("crm")' + 'executar_ferramenta' para criar a oportunidade dela no funil de vendas.`,
+            prompt: createOppPrompt,
           },
           secondaryAction: {
             label: "Abrir conversa",
             type: "navigate",
             route: `/conversations?c=${convWithoutOpp.id}`,
+          },
+        });
+
+        dailyChecklist.push({
+          id: `chk_opp_${convWithoutOpp.contact_id}`,
+          category: "opportunity",
+          title: `Abrir oportunidade: ${clientName}`,
+          subtitle: "Conversa ativa ainda sem card no funil",
+          completed: false,
+          action: {
+            label: "Criar com IA",
+            type: "copilot_prompt",
+            prompt: createOppPrompt,
           },
         });
         addedOppNudge = true;
@@ -385,16 +601,32 @@ export async function getCopilotProactiveNudges({
           prompt: `Me ajude a destravar a oportunidade "${opp.title}" (ID ${opp.id}) que está parada em "${stageName}". Sugira uma mensagem de retomada.`,
         },
       });
+
+      dailyChecklist.push({
+        id: `chk_stalled_opp_${opp.id}`,
+        category: "opportunity",
+        title: `Retomar oportunidade: ${clientName}`,
+        subtitle: `Parada há ${daysStr} em "${stageName}"`,
+        completed: false,
+        action: {
+          label: "Ver funil",
+          type: "navigate",
+          route: "/pipeline",
+        },
+      });
     }
   }
 
   // E. Tarefas atrasadas ou vencendo hoje (Prioridade 5)
   const pendingTasks = (tasksRes.data as any[]) || [];
+  const completedTasksTodayCount = ((completedTasksTodayRes.data as any[]) || []).length;
   if (pendingTasks.length > 0) {
     const firstTask = pendingTasks[0];
     const overdueCount = pendingTasks.filter(
       (t) => t.due_date && new Date(t.due_date).getTime() < nowMs,
     ).length;
+    const totalDayTasks = completedTasksTodayCount + pendingTasks.length;
+
     nudges.push({
       id: `tasks_${br.dateKey}_${pendingTasks.length}`,
       category: "task",
@@ -415,11 +647,43 @@ export async function getCopilotProactiveNudges({
         route: "/tasks",
       },
     });
+
+    dailyChecklist.push({
+      id: "chk_tasks",
+      category: "task",
+      title: overdueCount > 0 ? "Tarefas atrasadas / de hoje" : "Tarefas de hoje",
+      subtitle:
+        pendingTasks.length === 1
+          ? firstTask.title
+          : `${pendingTasks.length} pendentes — ${firstTask.title}`,
+      completed: false,
+      progressText: `${completedTasksTodayCount}/${totalDayTasks}`,
+      action: {
+        label: "Ver tarefas",
+        type: "navigate",
+        route: "/tasks",
+      },
+    });
+  } else if (completedTasksTodayCount > 0) {
+    dailyChecklist.push({
+      id: "chk_tasks",
+      category: "task",
+      title: "Tarefas de hoje",
+      subtitle: `${completedTasksTodayCount} tarefa${completedTasksTodayCount > 1 ? "s" : ""} concluída${completedTasksTodayCount > 1 ? "s" : ""} hoje!`,
+      completed: true,
+      progressText: `${completedTasksTodayCount}/${completedTasksTodayCount}`,
+    });
   }
 
+  // Pendentes primeiro, concluídos embaixo para dar sensação clara de progresso
+  dailyChecklist.sort((a, b) => Number(a.completed) - Number(b.completed));
   nudges.sort((a, b) => a.priority - b.priority);
+
+  const totalPending = dailyChecklist.filter((i) => !i.completed).length;
+
   return {
     nudges,
-    totalPending: nudges.length,
+    dailyChecklist,
+    totalPending,
   };
 }
