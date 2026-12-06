@@ -850,6 +850,8 @@ function ConversationsPage() {
       debouncedSearch,
       departmentFilter,
       agentFilter,
+      slaFilter,
+      slaFilter !== "all" ? slaTick : 0,
       unreadOnly,
       aiFilter,
       channelFilter,
@@ -873,6 +875,7 @@ function ConversationsPage() {
       if (!activeCompanyId) return counts;
 
       const hasExtendedFilters =
+        slaFilter !== "all" ||
         unreadOnly ||
         aiFilter !== "all" ||
         channelFilter !== "all" ||
@@ -883,11 +886,15 @@ function ConversationsPage() {
       // 1. Tenta consulta agregada rápida (RPC) no banco quando não há filtros estendidos ativos
       if (!hasExtendedFilters) {
         try {
+          const effectiveUnitUuid =
+            selectedUnitId && selectedUnitId !== "all" && selectedUnitId !== "matriz"
+              ? selectedUnitId
+              : null;
           const { data: rpcData, error: rpcErr } = await (supabase as any).rpc(
             "get_conversation_tab_counts",
             {
               p_company_id: activeCompanyId,
-              p_unit_id: selectedUnitId && selectedUnitId !== "all" ? selectedUnitId : null,
+              p_unit_id: effectiveUnitUuid,
               p_instance_id: instanceFilter && instanceFilter !== "all" ? instanceFilter : null,
               p_department_id:
                 departmentFilter && departmentFilter !== "all" ? departmentFilter : null,
@@ -907,8 +914,28 @@ function ConversationsPage() {
         }
       }
 
+      // Quando há filtro de SLA ativo, busca via RPC rápida apenas as conversas que estão aguardando resposta
+      const awaitingSlaMap = new Map<string, string>();
+      if (slaFilter !== "all") {
+        const { data: awaiting } = await (supabase as any).rpc("conversations_awaiting_reply", {
+          p_company_id: activeCompanyId,
+          p_unit_id: selectedUnitId && selectedUnitId !== "all" ? selectedUnitId : null,
+        });
+        for (const row of (awaiting ?? []) as Array<{
+          conversation_id: string;
+          last_contact_message_at?: string;
+        }>) {
+          if (row.conversation_id) {
+            awaitingSlaMap.set(row.conversation_id, row.last_contact_message_at || "");
+          }
+        }
+        if (awaitingSlaMap.size === 0) {
+          return counts;
+        }
+      }
+
       let selectString =
-        "id, status, unread_count, department_id, assigned_agent_id, whatsapp_instance_id, contact:contacts!inner(id, phone, name, company_id, is_blocked), unit_id";
+        "id, status, unread_count, started_at, last_message_at, last_message_preview, department_id, assigned_agent_id, whatsapp_instance_id, contact:contacts!inner(id, phone, name, company_id, is_blocked), unit_id";
 
       if (debouncedSearch) {
         selectString = selectString.replace("contact:contacts(", "contact:contacts!inner(");
@@ -977,6 +1004,12 @@ function ConversationsPage() {
           query = query.eq("radar_status", "active");
         }
 
+        if (slaFilter !== "all") {
+          query = query
+            .in("status", ["waiting", "active"])
+            .in("id", Array.from(awaitingSlaMap.keys()));
+        }
+
         if (debouncedSearch) {
           query = query.or(
             `name.ilike.%${debouncedSearch}%,phone.ilike.%${debouncedSearch}%,whatsapp_lid.ilike.%${debouncedSearch}%`,
@@ -1006,7 +1039,10 @@ function ConversationsPage() {
           return cached || counts;
         }
 
+        const waitingSeen = new Set<string>();
+        const activeSeen = new Set<string>();
         const resolvedSeen = new Set<string>();
+        const groupsSeen = new Set<string>();
 
         (data || []).forEach((c) => {
           if (
@@ -1017,10 +1053,30 @@ function ConversationsPage() {
             return;
           }
 
+          if (slaFilter !== "all") {
+            const waitingAt = awaitingSlaMap.get(c.id) || c.last_message_at || c.started_at;
+            const sla = calculateConversationSla(c as unknown as ConvRow, slaSettings, {
+              sender_type: "contact",
+              created_at: waitingAt,
+              waiting_since: waitingAt,
+              is_internal: false,
+            });
+            if (!sla.isWaiting || sla.status !== slaFilter) {
+              return;
+            }
+          }
+
+          const contactIdentifier =
+            (c.contact as any)?.phone || (c.contact as any)?.id || "no-contact";
+          const dedupKey = `${contactIdentifier}__${c.whatsapp_instance_id ?? "no-instance"}`;
+
           const isGroup = isGroupConversation(c);
           if (isGroup) {
-            counts.groups.total++;
-            counts.groups.unread += c.unread_count || 0;
+            if (!groupsSeen.has(dedupKey)) {
+              groupsSeen.add(dedupKey);
+              counts.groups.total++;
+              counts.groups.unread += c.unread_count || 0;
+            }
           } else {
             const isManager = profile?.role === "manager";
             const isMyDept = c.department_id === profile?.department_id;
@@ -1028,17 +1084,14 @@ function ConversationsPage() {
             const isAssignedToMe = c.assigned_agent_id === profile?.id;
 
             if (c.status === "waiting") {
-              const canSeeWaiting = isAdmin || isGeneral || isMyDept || isAssignedToMe;
-              if (canSeeWaiting) {
-                if (
-                  isAdmin ||
-                  isManager ||
-                  !c.assigned_agent_id ||
-                  c.assigned_agent_id === profile?.id
-                ) {
-                  counts.waiting.total++;
-                  counts.waiting.unread += c.unread_count || 0;
-                }
+              const canSeeWaiting =
+                isAdmin ||
+                isAssignedToMe ||
+                (!c.assigned_agent_id && (isGeneral || isMyDept));
+              if (canSeeWaiting && !waitingSeen.has(dedupKey)) {
+                waitingSeen.add(dedupKey);
+                counts.waiting.total++;
+                counts.waiting.unread += c.unread_count || 0;
               }
             }
             if (c.status === "active") {
@@ -1047,20 +1100,18 @@ function ConversationsPage() {
                 (isManager && isMyDept) ||
                 isAssignedToMe ||
                 (!c.assigned_agent_id && (isMyDept || isGeneral));
-              if (canSeeActive) {
+              if (canSeeActive && !activeSeen.has(dedupKey)) {
+                activeSeen.add(dedupKey);
                 counts.active.total++;
                 counts.active.unread += c.unread_count || 0;
               }
             }
             if (c.status === "resolved") {
               const canSeeResolved = isAdmin || (isManager && isMyDept) || isAssignedToMe;
-              if (canSeeResolved) {
-                const key = `${(c.contact as any)?.id ?? "no-contact"}__${c.whatsapp_instance_id ?? "no-instance"}`;
-                if (!resolvedSeen.has(key)) {
-                  resolvedSeen.add(key);
-                  counts.resolved.total++;
-                  counts.resolved.unread += c.unread_count || 0;
-                }
+              if (canSeeResolved && !resolvedSeen.has(dedupKey)) {
+                resolvedSeen.add(dedupKey);
+                counts.resolved.total++;
+                counts.resolved.unread += c.unread_count || 0;
               }
             }
           }
