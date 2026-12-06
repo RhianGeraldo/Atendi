@@ -1,7 +1,18 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, useRef, useMemo, useCallback } from "react";
-import { Filter, Search, Phone, CheckCircle2, Loader2 } from "lucide-react";
+import {
+  Filter,
+  Search,
+  Phone,
+  Loader2,
+  X,
+  Bot,
+  AlertTriangle,
+  Mail,
+  Tag,
+  UserCheck,
+} from "lucide-react";
 
 import { supabase } from "@/integrations/supabase/client";
 import { Input } from "@/components/ui/input";
@@ -17,17 +28,14 @@ import { cn } from "@/lib/utils";
 import { useUnit } from "@/lib/unit-context";
 import { fetchAllPages } from "@/lib/fetch-all-pages";
 import { Sheet, SheetContent, SheetTitle, SheetDescription } from "@/components/ui/sheet";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-  DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
-  DropdownMenuPortal,
-} from "@/components/ui/dropdown-menu";
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { StartConversationDialog } from "@/components/chat/start-conversation-dialog";
 import { AtendiCallsDialer } from "@/components/whatsapp/atendicalls-dialer";
 
@@ -122,17 +130,133 @@ function ConversationsPage() {
 
   const [showTeamSidebar, setShowTeamSidebar] = useState(false);
   const { selectedUnitId } = useUnit();
-  const [instanceFilter, setInstanceFilter] = useState<string | null>(null);
+  const [instanceFilter, setInstanceFilter] = useState<string>("all");
   const [lastSelectedConv, setLastSelectedConv] = useState<ConvRow | null>(null);
 
   const { profile } = useAuth();
   const { activeCompanyId } = useActiveCompany();
   const isAdmin = profile?.role === "admin_company" || profile?.role === "super_admin";
   const [dialerOpen, setDialerOpen] = useState(false);
-  const [departmentFilter, setDepartmentFilter] = useState<string | null>(null);
-  const [agentFilter, setAgentFilter] = useState<string | null>(null);
+  const [departmentFilter, setDepartmentFilter] = useState<string>("all");
+  const [agentFilter, setAgentFilter] = useState<string>("all");
   const { slaSettings } = useSlaSettings();
   const [slaFilter, setSlaFilter] = useState<"all" | "breached" | "warning" | "ok">("all");
+  const [unreadOnly, setUnreadOnly] = useState(false);
+  const [aiFilter, setAiFilter] = useState<"all" | "active" | "human">("all");
+  const [channelFilter, setChannelFilter] = useState<"all" | "whatsapp" | "instagram" | "messenger">(
+    "all",
+  );
+  const [tagFilter, setTagFilter] = useState<string>("all");
+  const [contactTypeFilter, setContactTypeFilter] = useState<"all" | "lead" | "client">("all");
+  const [radarOnly, setRadarOnly] = useState(false);
+  const [filtersPopoverOpen, setFiltersPopoverOpen] = useState(false);
+
+  // Persistência dos filtros por usuário + empresa (permanecem até serem limpos)
+  const filterStorageKey =
+    profile?.id && activeCompanyId
+      ? `atendi_conv_filters_${profile.id}_${activeCompanyId}`
+      : null;
+  const loadedFilterKeyRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!filterStorageKey || typeof window === "undefined") return;
+    if (loadedFilterKeyRef.current === filterStorageKey) return;
+    loadedFilterKeyRef.current = filterStorageKey;
+
+    try {
+      const raw = localStorage.getItem(filterStorageKey);
+      if (!raw) {
+        setInstanceFilter("all");
+        setDepartmentFilter("all");
+        setAgentFilter("all");
+        setSlaFilter("all");
+        setUnreadOnly(false);
+        setAiFilter("all");
+        setChannelFilter("all");
+        setTagFilter("all");
+        setContactTypeFilter("all");
+        setRadarOnly(false);
+        return;
+      }
+      const saved = JSON.parse(raw);
+      if (typeof saved.instanceFilter === "string") setInstanceFilter(saved.instanceFilter);
+      if (typeof saved.departmentFilter === "string") setDepartmentFilter(saved.departmentFilter);
+      if (typeof saved.agentFilter === "string") setAgentFilter(saved.agentFilter);
+      if (["all", "breached", "warning", "ok"].includes(saved.slaFilter)) {
+        setSlaFilter(saved.slaFilter);
+      }
+      if (typeof saved.unreadOnly === "boolean") setUnreadOnly(saved.unreadOnly);
+      if (["all", "active", "human"].includes(saved.aiFilter)) setAiFilter(saved.aiFilter);
+      if (["all", "whatsapp", "instagram", "messenger"].includes(saved.channelFilter)) {
+        setChannelFilter(saved.channelFilter);
+      }
+      if (typeof saved.tagFilter === "string") setTagFilter(saved.tagFilter);
+      if (["all", "lead", "client"].includes(saved.contactTypeFilter)) {
+        setContactTypeFilter(saved.contactTypeFilter);
+      }
+      if (typeof saved.radarOnly === "boolean") setRadarOnly(saved.radarOnly);
+      if (
+        !searchTab &&
+        ["waiting", "active", "resolved", "groups"].includes(saved.tab)
+      ) {
+        setTab(saved.tab);
+      }
+    } catch {
+      // ignora JSON corrompido
+    }
+  }, [filterStorageKey, searchTab]);
+
+  useEffect(() => {
+    if (!filterStorageKey || typeof window === "undefined") return;
+    if (loadedFilterKeyRef.current !== filterStorageKey) return;
+
+    try {
+      localStorage.setItem(
+        filterStorageKey,
+        JSON.stringify({
+          instanceFilter,
+          departmentFilter,
+          agentFilter,
+          slaFilter,
+          unreadOnly,
+          aiFilter,
+          channelFilter,
+          tagFilter,
+          contactTypeFilter,
+          radarOnly,
+          tab,
+        }),
+      );
+    } catch {
+      // ignora erro de quota
+    }
+  }, [
+    filterStorageKey,
+    instanceFilter,
+    departmentFilter,
+    agentFilter,
+    slaFilter,
+    unreadOnly,
+    aiFilter,
+    channelFilter,
+    tagFilter,
+    contactTypeFilter,
+    radarOnly,
+    tab,
+  ]);
+
+  const clearAllFilters = useCallback(() => {
+    setInstanceFilter("all");
+    setDepartmentFilter("all");
+    setAgentFilter("all");
+    setSlaFilter("all");
+    setUnreadOnly(false);
+    setAiFilter("all");
+    setChannelFilter("all");
+    setTagFilter("all");
+    setContactTypeFilter("all");
+    setRadarOnly(false);
+  }, []);
 
   // Ciclo de atualização de 30s para re-calcular SLA ao vivo
   const [slaTick, setSlaTick] = useState(0);
@@ -321,6 +445,21 @@ function ConversationsPage() {
     enabled: !!activeCompanyId,
   });
 
+  const { data: companyLabels = [] } = useQuery({
+    queryKey: ["labels_filter", activeCompanyId],
+    queryFn: async () => {
+      if (!activeCompanyId) return [];
+      const { data, error } = await supabase
+        .from("labels")
+        .select("id, name, color")
+        .eq("company_id", activeCompanyId)
+        .order("name", { ascending: true });
+      if (error) throw error;
+      return (data ?? []) as Array<{ id: string; name: string; color: string | null }>;
+    },
+    enabled: !!activeCompanyId,
+  });
+
   const PAGE_SIZE = 20;
 
   const {
@@ -342,6 +481,12 @@ function ConversationsPage() {
       instanceFilter,
       departmentFilter,
       agentFilter,
+      unreadOnly,
+      aiFilter,
+      channelFilter,
+      tagFilter,
+      contactTypeFilter,
+      radarOnly,
       instances?.map((i: any) => i.id).join(","),
       myUnits?.join(","),
     ],
@@ -382,6 +527,32 @@ function ConversationsPage() {
           } else {
             query = query.eq("assigned_agent_id", agentFilter);
           }
+        }
+
+        if (unreadOnly) {
+          query = query.gt("unread_count", 0);
+        }
+
+        if (aiFilter === "active") {
+          query = query.eq("ai_active", true);
+        } else if (aiFilter === "human") {
+          query = query.not("ai_active", "is", true);
+        }
+
+        if (channelFilter && channelFilter !== "all") {
+          query = query.eq("channel", channelFilter);
+        }
+
+        if (tagFilter && tagFilter !== "all") {
+          query = query.contains("contact.tags", [tagFilter]);
+        }
+
+        if (contactTypeFilter && contactTypeFilter !== "all") {
+          query = query.eq("contact.contact_type", contactTypeFilter);
+        }
+
+        if (radarOnly) {
+          query = query.eq("radar_status", "active");
         }
 
         if (debouncedSearch) {
@@ -679,6 +850,12 @@ function ConversationsPage() {
       debouncedSearch,
       departmentFilter,
       agentFilter,
+      unreadOnly,
+      aiFilter,
+      channelFilter,
+      tagFilter,
+      contactTypeFilter,
+      radarOnly,
       instances?.map((i: any) => i.id).join(","),
       myUnits?.join(","),
     ],
@@ -695,29 +872,39 @@ function ConversationsPage() {
 
       if (!activeCompanyId) return counts;
 
-      // 1. Tenta consulta agregada rápida (RPC) no banco para calcular em 5ms com suporte a filtros completos
-      try {
-        const { data: rpcData, error: rpcErr } = await (supabase as any).rpc(
-          "get_conversation_tab_counts",
-          {
-            p_company_id: activeCompanyId,
-            p_unit_id: selectedUnitId && selectedUnitId !== "all" ? selectedUnitId : null,
-            p_instance_id: instanceFilter && instanceFilter !== "all" ? instanceFilter : null,
-            p_department_id:
-              departmentFilter && departmentFilter !== "all" ? departmentFilter : null,
-            p_agent_id: agentFilter && agentFilter !== "all" ? agentFilter : null,
-            p_search: debouncedSearch ? debouncedSearch.trim() : null,
-            p_user_id: !isAdmin ? profile?.id : null,
-          },
-        );
-        if (!rpcErr && rpcData && typeof rpcData === "object" && "waiting" in rpcData) {
-          return rpcData as typeof counts;
+      const hasExtendedFilters =
+        unreadOnly ||
+        aiFilter !== "all" ||
+        channelFilter !== "all" ||
+        tagFilter !== "all" ||
+        contactTypeFilter !== "all" ||
+        radarOnly;
+
+      // 1. Tenta consulta agregada rápida (RPC) no banco quando não há filtros estendidos ativos
+      if (!hasExtendedFilters) {
+        try {
+          const { data: rpcData, error: rpcErr } = await (supabase as any).rpc(
+            "get_conversation_tab_counts",
+            {
+              p_company_id: activeCompanyId,
+              p_unit_id: selectedUnitId && selectedUnitId !== "all" ? selectedUnitId : null,
+              p_instance_id: instanceFilter && instanceFilter !== "all" ? instanceFilter : null,
+              p_department_id:
+                departmentFilter && departmentFilter !== "all" ? departmentFilter : null,
+              p_agent_id: agentFilter && agentFilter !== "all" ? agentFilter : null,
+              p_search: debouncedSearch ? debouncedSearch.trim() : null,
+              p_user_id: !isAdmin ? profile?.id : null,
+            },
+          );
+          if (!rpcErr && rpcData && typeof rpcData === "object" && "waiting" in rpcData) {
+            return rpcData as typeof counts;
+          }
+        } catch (e) {
+          console.warn(
+            "[Conversations] Falha na RPC get_conversation_tab_counts, fallback manual:",
+            e,
+          );
         }
-      } catch (e) {
-        console.warn(
-          "[Conversations] Falha na RPC get_conversation_tab_counts, fallback manual:",
-          e,
-        );
       }
 
       let selectString =
@@ -762,6 +949,32 @@ function ConversationsPage() {
           } else {
             query = query.eq("assigned_agent_id", agentFilter);
           }
+        }
+
+        if (unreadOnly) {
+          query = query.gt("unread_count", 0);
+        }
+
+        if (aiFilter === "active") {
+          query = query.eq("ai_active", true);
+        } else if (aiFilter === "human") {
+          query = query.not("ai_active", "is", true);
+        }
+
+        if (channelFilter && channelFilter !== "all") {
+          query = query.eq("channel", channelFilter);
+        }
+
+        if (tagFilter && tagFilter !== "all") {
+          query = query.contains("contact.tags", [tagFilter]);
+        }
+
+        if (contactTypeFilter && contactTypeFilter !== "all") {
+          query = query.eq("contact.contact_type", contactTypeFilter);
+        }
+
+        if (radarOnly) {
+          query = query.eq("radar_status", "active");
         }
 
         if (debouncedSearch) {
@@ -1884,260 +2097,370 @@ function ConversationsPage() {
                     placeholder="Buscar nome ou número"
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
-                    className="h-9 pl-8"
+                    className={cn("h-9 pl-8", search && "pr-8")}
                   />
-                </div>
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <Button
-                      size="icon"
-                      variant={
-                        (instanceFilter && instanceFilter !== "all") ||
-                        (departmentFilter && departmentFilter !== "all") ||
-                        (agentFilter && agentFilter !== "all") ||
-                        slaFilter !== "all"
-                          ? "default"
-                          : "outline"
-                      }
-                      className="h-9 w-9 shrink-0"
+                  {search && (
+                    <button
+                      type="button"
+                      onClick={() => setSearch("")}
+                      aria-label="Limpar busca"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer"
                     >
-                      <Filter className="h-4 w-4" />
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end" className="w-52">
-                    {((instanceFilter && instanceFilter !== "all") ||
-                      (departmentFilter && departmentFilter !== "all") ||
-                      (agentFilter && agentFilter !== "all") ||
-                      slaFilter !== "all") && (
-                      <>
-                        <DropdownMenuItem
-                          className="text-destructive focus:bg-destructive/10 focus:text-destructive cursor-pointer font-medium"
-                          onClick={() => {
-                            setInstanceFilter("all");
-                            setDepartmentFilter("all");
-                            setAgentFilter("all");
-                            setSlaFilter("all");
-                          }}
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+                {(() => {
+                  const activeCount =
+                    (instanceFilter !== "all" ? 1 : 0) +
+                    (departmentFilter !== "all" ? 1 : 0) +
+                    (agentFilter !== "all" ? 1 : 0) +
+                    (slaFilter !== "all" ? 1 : 0) +
+                    (unreadOnly ? 1 : 0) +
+                    (aiFilter !== "all" ? 1 : 0) +
+                    (channelFilter !== "all" ? 1 : 0) +
+                    (tagFilter !== "all" ? 1 : 0) +
+                    (contactTypeFilter !== "all" ? 1 : 0) +
+                    (radarOnly ? 1 : 0);
+
+                  return (
+                    <Popover open={filtersPopoverOpen} onOpenChange={setFiltersPopoverOpen}>
+                      <PopoverTrigger asChild>
+                        <Button
+                          size="icon"
+                          variant={activeCount > 0 ? "default" : "outline"}
+                          title={
+                            activeCount > 0
+                              ? `${activeCount} filtro(s) ativo(s)`
+                              : "Filtrar conversas"
+                          }
+                          className="relative h-9 w-9 shrink-0"
                         >
-                          Limpar Filtros
-                        </DropdownMenuItem>
-                        <DropdownMenuSeparator />
-                      </>
-                    )}
-
-                    <DropdownMenuSub>
-                      <DropdownMenuSubTrigger>
-                        Status SLA
-                        {slaFilter !== "all" && (
-                          <CheckCircle2 className="ml-auto h-3 w-3 text-primary" />
-                        )}
-                      </DropdownMenuSubTrigger>
-                      <DropdownMenuPortal>
-                        <DropdownMenuSubContent className="w-56">
-                          <DropdownMenuItem
-                            onClick={() => setSlaFilter("all")}
-                            className="cursor-pointer"
-                          >
-                            Todos os status
-                            {slaFilter === "all" && (
-                              <CheckCircle2 className="ml-auto h-4 w-4 text-primary" />
-                            )}
-                          </DropdownMenuItem>
-                          <DropdownMenuItem
-                            onClick={() => setSlaFilter("breached")}
-                            className="cursor-pointer text-destructive focus:text-destructive flex items-center justify-between"
-                          >
-                            <span className="flex items-center gap-2">
-                              <span className="h-2 w-2 rounded-full bg-destructive" />
-                              Estourados (Crítico)
+                          <Filter className="h-4 w-4" />
+                          {activeCount > 0 && (
+                            <span className="absolute -top-1.5 -right-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-bold text-white ring-2 ring-background">
+                              {activeCount}
                             </span>
-                            {slaFilter === "breached" && (
-                              <CheckCircle2 className="ml-auto h-4 w-4 text-destructive" />
+                          )}
+                        </Button>
+                      </PopoverTrigger>
+                      <PopoverContent
+                        align="end"
+                        className="w-[330px] p-0 overflow-hidden shadow-xl"
+                      >
+                        <div className="flex items-center justify-between border-b px-3.5 py-2.5 bg-muted/30">
+                          <div className="flex items-center gap-1.5">
+                            <Filter className="h-3.5 w-3.5 text-primary" />
+                            <span className="text-xs font-semibold">Filtros de Atendimento</span>
+                            {activeCount > 0 && (
+                              <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">
+                                {activeCount}
+                              </Badge>
                             )}
-                          </DropdownMenuItem>
-                          <DropdownMenuItem
-                            onClick={() => setSlaFilter("warning")}
-                            className="cursor-pointer text-amber-600 dark:text-amber-400 focus:text-amber-600 flex items-center justify-between"
-                          >
-                            <span className="flex items-center gap-2">
-                              <span className="h-2 w-2 rounded-full bg-amber-500" />
-                              Atenção (Alerta)
-                            </span>
-                            {slaFilter === "warning" && (
-                              <CheckCircle2 className="ml-auto h-4 w-4 text-amber-500" />
-                            )}
-                          </DropdownMenuItem>
-                          <DropdownMenuItem
-                            onClick={() => setSlaFilter("ok")}
-                            className="cursor-pointer text-emerald-600 dark:text-emerald-400 focus:text-emerald-600 flex items-center justify-between"
-                          >
-                            <span className="flex items-center gap-2">
-                              <span className="h-2 w-2 rounded-full bg-emerald-500" />
-                              No Prazo
-                            </span>
-                            {slaFilter === "ok" && (
-                              <CheckCircle2 className="ml-auto h-4 w-4 text-emerald-500" />
-                            )}
-                          </DropdownMenuItem>
-                        </DropdownMenuSubContent>
-                      </DropdownMenuPortal>
-                    </DropdownMenuSub>
-
-                    <DropdownMenuSub>
-                      <DropdownMenuSubTrigger>
-                        Instâncias
-                        {instanceFilter && instanceFilter !== "all" && (
-                          <CheckCircle2 className="ml-auto h-3 w-3 text-primary" />
-                        )}
-                      </DropdownMenuSubTrigger>
-                      <DropdownMenuPortal>
-                        <DropdownMenuSubContent className="w-64">
-                          <ScrollArea className="h-[300px] w-full p-1">
-                            <DropdownMenuItem
-                              onClick={() => setInstanceFilter("all")}
-                              className="cursor-pointer"
+                          </div>
+                          {activeCount > 0 && (
+                            <button
+                              type="button"
+                              onClick={clearAllFilters}
+                              className="text-[11px] font-medium text-destructive hover:underline cursor-pointer"
                             >
-                              Todas as instâncias
-                              {(!instanceFilter || instanceFilter === "all") && (
-                                <CheckCircle2 className="ml-auto h-4 w-4 text-primary" />
-                              )}
-                            </DropdownMenuItem>
-                            {instances?.map((inst: any) => {
-                              const unitName = inst.units?.name || (!inst.unit_id ? "Sede" : "");
-                              return (
-                                <DropdownMenuItem
-                                  key={inst.id}
-                                  onClick={() => setInstanceFilter(inst.id)}
-                                  className="flex items-center justify-between gap-2 cursor-pointer"
+                              Limpar tudo
+                            </button>
+                          )}
+                        </div>
+
+                        <ScrollArea className="max-h-[70vh]">
+                          <div className="space-y-3.5 p-3.5 text-xs">
+                            {/* Atalhos rápidos (toggles) */}
+                            <div className="flex flex-wrap gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setUnreadOnly((v) => !v)}
+                                className={cn(
+                                  "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer",
+                                  unreadOnly
+                                    ? "border-primary bg-primary text-primary-foreground"
+                                    : "border-border bg-background text-foreground hover:bg-muted",
+                                )}
+                              >
+                                <Mail className="h-3 w-3" />
+                                Não lidas
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setRadarOnly((v) => !v)}
+                                className={cn(
+                                  "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer",
+                                  radarOnly
+                                    ? "border-destructive bg-destructive text-destructive-foreground"
+                                    : "border-border bg-background text-foreground hover:bg-muted",
+                                )}
+                              >
+                                <AlertTriangle className="h-3 w-3" />
+                                Alerta no Radar
+                              </button>
+                            </div>
+
+                            {/* Atendente (atalhos + select) */}
+                            <div className="space-y-1.5">
+                              <label className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wide flex items-center gap-1">
+                                <UserCheck className="h-3 w-3" /> Atendente
+                              </label>
+                              <div className="grid grid-cols-3 gap-1">
+                                {[
+                                  { id: "all", label: "Todos", disabled: false },
+                                  {
+                                    id: profile?.id || "",
+                                    label: "Meus",
+                                    disabled: !profile?.id,
+                                  },
+                                  { id: "unassigned", label: "Fila Geral", disabled: false },
+                                ].map((opt) => (
+                                  <button
+                                    key={opt.label}
+                                    type="button"
+                                    disabled={opt.disabled}
+                                    onClick={() => opt.id && setAgentFilter(opt.id)}
+                                    className={cn(
+                                      "rounded-md border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer truncate disabled:opacity-40",
+                                      agentFilter === opt.id
+                                        ? "border-primary bg-primary/10 text-primary"
+                                        : "border-border bg-background text-muted-foreground hover:text-foreground hover:bg-muted/50",
+                                    )}
+                                  >
+                                    {opt.label}
+                                  </button>
+                                ))}
+                              </div>
+                              <Select value={agentFilter} onValueChange={setAgentFilter}>
+                                <SelectTrigger className="h-8 text-xs">
+                                  <SelectValue placeholder="Escolher atendente" />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  <SelectItem value="all">Todos os atendentes</SelectItem>
+                                  <SelectItem value="unassigned">
+                                    Sem Atendente (Fila Geral)
+                                  </SelectItem>
+                                  {agents?.map((agent: any) => (
+                                    <SelectItem key={agent.id} value={agent.id}>
+                                      {agent.name}
+                                      {agent.id === profile?.id ? " (Você)" : ""}
+                                    </SelectItem>
+                                  ))}
+                                </SelectContent>
+                              </Select>
+                            </div>
+
+                            {/* Atendimento por IA */}
+                            <div className="space-y-1.5">
+                              <label className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wide flex items-center gap-1">
+                                <Bot className="h-3 w-3" /> Atendimento IA
+                              </label>
+                              <div className="grid grid-cols-3 gap-1">
+                                {(
+                                  [
+                                    { id: "all", label: "Todas" },
+                                    { id: "active", label: "Com IA" },
+                                    { id: "human", label: "Humano" },
+                                  ] as const
+                                ).map((opt) => (
+                                  <button
+                                    key={opt.id}
+                                    type="button"
+                                    onClick={() => setAiFilter(opt.id)}
+                                    className={cn(
+                                      "rounded-md border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer",
+                                      aiFilter === opt.id
+                                        ? "border-primary bg-primary/10 text-primary"
+                                        : "border-border bg-background text-muted-foreground hover:text-foreground hover:bg-muted/50",
+                                    )}
+                                  >
+                                    {opt.label}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+
+                            {/* Status SLA */}
+                            <div className="space-y-1.5">
+                              <label className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wide">
+                                Status SLA
+                              </label>
+                              <div className="grid grid-cols-2 gap-1">
+                                {(
+                                  [
+                                    { id: "all", label: "Todos", dot: "" },
+                                    { id: "breached", label: "Estourados", dot: "bg-destructive" },
+                                    { id: "warning", label: "Atenção", dot: "bg-amber-500" },
+                                    { id: "ok", label: "No Prazo", dot: "bg-emerald-500" },
+                                  ] as const
+                                ).map((opt) => (
+                                  <button
+                                    key={opt.id}
+                                    type="button"
+                                    onClick={() => setSlaFilter(opt.id)}
+                                    className={cn(
+                                      "flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer",
+                                      slaFilter === opt.id
+                                        ? "border-primary bg-primary/10 text-primary"
+                                        : "border-border bg-background text-muted-foreground hover:text-foreground hover:bg-muted/50",
+                                    )}
+                                  >
+                                    {opt.dot && (
+                                      <span className={cn("h-2 w-2 rounded-full shrink-0", opt.dot)} />
+                                    )}
+                                    {opt.label}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+
+                            {/* Instância / Canal */}
+                            <div className="grid grid-cols-2 gap-2">
+                              <div className="space-y-1">
+                                <label className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wide">
+                                  Instância
+                                </label>
+                                <Select value={instanceFilter} onValueChange={setInstanceFilter}>
+                                  <SelectTrigger className="h-8 text-xs">
+                                    <SelectValue placeholder="Todas" />
+                                  </SelectTrigger>
+                                  <SelectContent>
+                                    <SelectItem value="all">Todas as instâncias</SelectItem>
+                                    {instances?.map((inst: any) => {
+                                      const unitName =
+                                        inst.units?.name || (!inst.unit_id ? "Sede" : "");
+                                      return (
+                                        <SelectItem key={inst.id} value={inst.id}>
+                                          <div className="flex items-center gap-1.5">
+                                            <ProviderIcon
+                                              provider={inst.provider}
+                                              network={inst.network}
+                                              className="h-3.5 w-3.5 shrink-0"
+                                            />
+                                            <span className="truncate">
+                                              {inst.name || inst.instance_name}
+                                              {unitName ? ` (${unitName})` : ""}
+                                            </span>
+                                          </div>
+                                        </SelectItem>
+                                      );
+                                    })}
+                                  </SelectContent>
+                                </Select>
+                              </div>
+
+                              <div className="space-y-1">
+                                <label className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wide">
+                                  Canal
+                                </label>
+                                <Select
+                                  value={channelFilter}
+                                  onValueChange={(v) => setChannelFilter(v as any)}
                                 >
-                                  <div className="flex items-center gap-2 truncate min-w-0">
-                                    <ProviderIcon
-                                      provider={inst.provider}
-                                      network={inst.network}
-                                      className="h-4 w-4 shrink-0"
-                                    />
-                                    <span className="truncate">
-                                      {inst.name || inst.instance_name}
-                                    </span>
-                                  </div>
-                                  <div className="flex items-center gap-1.5 shrink-0">
-                                    {unitName && (
-                                      <Badge
-                                        variant="outline"
-                                        className="text-[10px] px-1 py-0 h-4 font-normal text-muted-foreground bg-muted/30"
-                                      >
-                                        {unitName}
-                                      </Badge>
-                                    )}
-                                    {inst.departments?.name ? (
-                                      <Badge
-                                        variant="outline"
-                                        className="text-[10px] px-1 py-0 h-4 font-normal text-primary bg-primary/10 border-primary/20"
-                                      >
-                                        {inst.departments.name}
-                                      </Badge>
-                                    ) : (
-                                      <Badge
-                                        variant="outline"
-                                        className="text-[10px] px-1 py-0 h-4 font-normal text-muted-foreground bg-muted/20"
-                                      >
-                                        Geral
-                                      </Badge>
-                                    )}
-                                    {instanceFilter === inst.id && (
-                                      <CheckCircle2 className="h-4 w-4 text-primary" />
-                                    )}
-                                  </div>
-                                </DropdownMenuItem>
-                              );
-                            })}
-                          </ScrollArea>
-                        </DropdownMenuSubContent>
-                      </DropdownMenuPortal>
-                    </DropdownMenuSub>
+                                  <SelectTrigger className="h-8 text-xs">
+                                    <SelectValue placeholder="Todos" />
+                                  </SelectTrigger>
+                                  <SelectContent>
+                                    <SelectItem value="all">Todos os canais</SelectItem>
+                                    <SelectItem value="whatsapp">WhatsApp</SelectItem>
+                                    <SelectItem value="instagram">Instagram</SelectItem>
+                                    <SelectItem value="messenger">Messenger</SelectItem>
+                                  </SelectContent>
+                                </Select>
+                              </div>
+                            </div>
 
-                    <DropdownMenuSub>
-                      <DropdownMenuSubTrigger>
-                        Departamentos
-                        {departmentFilter && departmentFilter !== "all" && (
-                          <CheckCircle2 className="ml-auto h-3 w-3 text-primary" />
-                        )}
-                      </DropdownMenuSubTrigger>
-                      <DropdownMenuPortal>
-                        <DropdownMenuSubContent className="w-64">
-                          <ScrollArea className="h-[300px] w-full p-1">
-                            <DropdownMenuItem
-                              onClick={() => setDepartmentFilter("all")}
-                              className="cursor-pointer"
-                            >
-                              Todos os departamentos
-                              {(!departmentFilter || departmentFilter === "all") && (
-                                <CheckCircle2 className="ml-auto h-4 w-4 text-primary" />
-                              )}
-                            </DropdownMenuItem>
-                            {departments?.map((dept) => (
-                              <DropdownMenuItem
-                                key={dept.id}
-                                onClick={() => setDepartmentFilter(dept.id)}
-                                className="cursor-pointer"
-                              >
-                                <span className="truncate">{dept.name}</span>
-                                {departmentFilter === dept.id && (
-                                  <CheckCircle2 className="ml-auto h-4 w-4 text-primary" />
-                                )}
-                              </DropdownMenuItem>
-                            ))}
-                          </ScrollArea>
-                        </DropdownMenuSubContent>
-                      </DropdownMenuPortal>
-                    </DropdownMenuSub>
+                            {/* Departamento e Tipo de Contato */}
+                            <div className="grid grid-cols-2 gap-2">
+                              <div className="space-y-1">
+                                <label className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wide">
+                                  Departamento
+                                </label>
+                                <Select
+                                  value={departmentFilter}
+                                  onValueChange={setDepartmentFilter}
+                                >
+                                  <SelectTrigger className="h-8 text-xs">
+                                    <SelectValue placeholder="Todos" />
+                                  </SelectTrigger>
+                                  <SelectContent>
+                                    <SelectItem value="all">Todos</SelectItem>
+                                    {departments?.map((dept) => (
+                                      <SelectItem key={dept.id} value={dept.id}>
+                                        {dept.name}
+                                      </SelectItem>
+                                    ))}
+                                  </SelectContent>
+                                </Select>
+                              </div>
 
-                    <DropdownMenuSub>
-                      <DropdownMenuSubTrigger>
-                        Atendentes
-                        {agentFilter && agentFilter !== "all" && (
-                          <CheckCircle2 className="ml-auto h-3 w-3 text-primary" />
-                        )}
-                      </DropdownMenuSubTrigger>
-                      <DropdownMenuPortal>
-                        <DropdownMenuSubContent className="w-64">
-                          <ScrollArea className="h-[300px] w-full p-1">
-                            <DropdownMenuItem
-                              onClick={() => setAgentFilter("all")}
-                              className="cursor-pointer"
-                            >
-                              Todos os atendentes
-                              {(!agentFilter || agentFilter === "all") && (
-                                <CheckCircle2 className="ml-auto h-4 w-4 text-primary" />
-                              )}
-                            </DropdownMenuItem>
-                            <DropdownMenuItem
-                              onClick={() => setAgentFilter("unassigned")}
-                              className="cursor-pointer"
-                            >
-                              Sem Atendente (Fila Geral)
-                              {agentFilter === "unassigned" && (
-                                <CheckCircle2 className="ml-auto h-4 w-4 text-primary" />
-                              )}
-                            </DropdownMenuItem>
-                            {agents?.map((agent) => (
-                              <DropdownMenuItem
-                                key={agent.id}
-                                onClick={() => setAgentFilter(agent.id)}
-                                className="cursor-pointer flex items-center justify-between gap-2"
-                              >
-                                <span className="truncate flex-1">{agent.name}</span>
-                                {agentFilter === agent.id && (
-                                  <CheckCircle2 className="ml-auto h-4 w-4 shrink-0 text-primary" />
-                                )}
-                              </DropdownMenuItem>
-                            ))}
-                          </ScrollArea>
-                        </DropdownMenuSubContent>
-                      </DropdownMenuPortal>
-                    </DropdownMenuSub>
-                  </DropdownMenuContent>
-                </DropdownMenu>
+                              <div className="space-y-1">
+                                <label className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wide">
+                                  Tipo de Contato
+                                </label>
+                                <Select
+                                  value={contactTypeFilter}
+                                  onValueChange={(v) => setContactTypeFilter(v as any)}
+                                >
+                                  <SelectTrigger className="h-8 text-xs">
+                                    <SelectValue placeholder="Todos" />
+                                  </SelectTrigger>
+                                  <SelectContent>
+                                    <SelectItem value="all">Todos</SelectItem>
+                                    <SelectItem value="lead">Leads</SelectItem>
+                                    <SelectItem value="client">Clientes</SelectItem>
+                                  </SelectContent>
+                                </Select>
+                              </div>
+                            </div>
+
+                            {/* Etiqueta (Tag) */}
+                            {companyLabels.length > 0 && (
+                              <div className="space-y-1">
+                                <label className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wide flex items-center gap-1">
+                                  <Tag className="h-3 w-3" /> Etiqueta
+                                </label>
+                                <Select value={tagFilter} onValueChange={setTagFilter}>
+                                  <SelectTrigger className="h-8 text-xs">
+                                    <SelectValue placeholder="Todas as etiquetas" />
+                                  </SelectTrigger>
+                                  <SelectContent>
+                                    <SelectItem value="all">Todas as etiquetas</SelectItem>
+                                    {companyLabels.map((lbl) => (
+                                      <SelectItem key={lbl.id} value={lbl.name}>
+                                        <span className="flex items-center gap-1.5">
+                                          <span
+                                            className="h-2 w-2 rounded-full shrink-0"
+                                            style={{ backgroundColor: lbl.color || "#6b7280" }}
+                                          />
+                                          {lbl.name}
+                                        </span>
+                                      </SelectItem>
+                                    ))}
+                                  </SelectContent>
+                                </Select>
+                              </div>
+                            )}
+                          </div>
+                        </ScrollArea>
+
+                        <div className="flex items-center justify-between border-t bg-muted/20 px-3.5 py-2">
+                          <span className="text-[10px] text-muted-foreground">
+                            Filtros permanecem salvos até limpar
+                          </span>
+                          <Button
+                            size="sm"
+                            className="h-7 px-3 text-xs"
+                            onClick={() => setFiltersPopoverOpen(false)}
+                          >
+                            Concluir
+                          </Button>
+                        </div>
+                      </PopoverContent>
+                    </Popover>
+                  );
+                })()}
                 <StartConversationDialog
                   onCreated={(id) => {
                     setTab("active");
@@ -2156,6 +2479,7 @@ function ConversationsPage() {
                 </Button>
                 <AtendiCallsDialer open={dialerOpen} onOpenChange={setDialerOpen} />
               </div>
+
               <Tabs
                 value={tab}
                 onValueChange={(v) => handleTabChange(v as TabType)}
@@ -2243,11 +2567,48 @@ function ConversationsPage() {
                   slaTick={slaTick}
                 />
               ))}
-              {!filtered.length && !isConvFetching && (
-                <div className="p-6 text-center text-sm text-muted-foreground">
-                  Nada por aqui ainda.
-                </div>
-              )}
+              {!filtered.length && !isConvFetching && (() => {
+                const hasAnyFilter =
+                  instanceFilter !== "all" ||
+                  departmentFilter !== "all" ||
+                  agentFilter !== "all" ||
+                  slaFilter !== "all" ||
+                  unreadOnly ||
+                  aiFilter !== "all" ||
+                  channelFilter !== "all" ||
+                  tagFilter !== "all" ||
+                  contactTypeFilter !== "all" ||
+                  radarOnly ||
+                  Boolean(debouncedSearch);
+
+                return (
+                  <div className="p-6 text-center text-sm text-muted-foreground space-y-2.5">
+                    {hasAnyFilter ? (
+                      <>
+                        <div className="mx-auto flex h-9 w-9 items-center justify-center rounded-full bg-muted text-muted-foreground">
+                          <Filter className="h-4 w-4" />
+                        </div>
+                        <p className="text-xs leading-relaxed">
+                          Nenhuma conversa encontrada com os filtros atuais.
+                        </p>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-7 text-xs"
+                          onClick={() => {
+                            clearAllFilters();
+                            setSearch("");
+                          }}
+                        >
+                          Limpar filtros
+                        </Button>
+                      </>
+                    ) : (
+                      <span>Nada por aqui ainda.</span>
+                    )}
+                  </div>
+                );
+              })()}
               {isFetchingNextPage && (
                 <>
                   {[1, 2, 3].map((i) => (
