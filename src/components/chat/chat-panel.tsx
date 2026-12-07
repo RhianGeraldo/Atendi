@@ -63,6 +63,7 @@ import { ScheduledMessagesDialog } from "./scheduled-messages-dialog";
 import { useAuth } from "@/lib/auth-context";
 import { useActiveCompany } from "@/lib/active-company-context";
 import { useUnit } from "@/lib/unit-context";
+import { capacidadesDe } from "@/lib/canais/tipos";
 import { useAtendiCalls } from "@/hooks/use-atendicalls";
 import { cn, getPhoneVariants } from "@/lib/utils";
 import { fillQuickMessageVariables } from "@/lib/quick-message-vars";
@@ -707,6 +708,9 @@ export function ChatPanel({
   const canalDesconectado =
     canalDaConversa?.status === "disconnected" &&
     (canalDaConversa.provider === "evogo" || canalDaConversa.provider === "stevo");
+  const capacidadesCanal = canalDaConversa?.provider
+    ? capacidadesDe(canalDaConversa.provider)
+    : null;
 
   const send = useMutation({
     mutationFn: async (payload: {
@@ -1951,8 +1955,16 @@ export function ChatPanel({
                           setReplyingTo(msg);
                           document.getElementById("chat-input")?.focus();
                         }}
-                        onEdit={startEdit}
-                        onDelete={(msg) => deleteMsg.mutate(msg.id)}
+                        onEdit={
+                          m.is_internal || (capacidadesCanal ? capacidadesCanal.edicao : true)
+                            ? startEdit
+                            : undefined
+                        }
+                        onDelete={
+                          m.is_internal || (capacidadesCanal ? capacidadesCanal.exclusao : true)
+                            ? (msg) => deleteMsg.mutate(msg.id)
+                            : undefined
+                        }
                         onTranscribe={(id) => transcribeAudio.mutate(id)}
                         isTranscribingId={
                           transcribeAudio.isPending ? transcribeAudio.variables : null

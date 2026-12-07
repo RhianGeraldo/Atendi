@@ -140,7 +140,7 @@ export function AiAgentsTab() {
   const [name, setName] = useState("");
   const [aiType, setAiType] = useState("Vendedor / SDR");
   const [description, setDescription] = useState("");
-  const [instanceId, setInstanceId] = useState<string>("all");
+  const [selectedInstanceIds, setSelectedInstanceIds] = useState<string[]>([]);
   const [departmentId, setDepartmentId] = useState<string>("all");
   const [unitId, setUnitId] = useState<string>("all");
   const [provider, setProvider] = useState<string>("openai");
@@ -235,10 +235,46 @@ export function AiAgentsTab() {
     return { matriz, byUnit };
   }, [instances]);
 
-  const selectedInstance = useMemo(() => {
-    if (!instances || instanceId === "all") return null;
-    return (instances as any[]).find((i: any) => i.id === instanceId) || null;
-  }, [instances, instanceId]);
+  const toggleInstanceSelection = (id: string) => {
+    setSelectedInstanceIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    );
+  };
+
+  const selectInstancesByNetwork = (targetNetwork: "instagram" | "whatsapp") => {
+    if (!instances) return;
+    const matched = (instances as any[])
+      .filter((inst: any) => {
+        const isInsta =
+          inst.network === "instagram" ||
+          inst.provider === "instagram" ||
+          (inst.provider === "zernio" && inst.network === "instagram");
+        if (targetNetwork === "instagram") return isInsta;
+        const isMessenger =
+          inst.network === "messenger" ||
+          inst.provider === "messenger" ||
+          inst.provider === "facebook";
+        return !isInsta && !isMessenger;
+      })
+      .map((inst: any) => inst.id as string);
+    if (matched.length === 0) {
+      toast.info(
+        targetNetwork === "instagram"
+          ? "Nenhum canal de Instagram encontrado."
+          : "Nenhum canal de WhatsApp encontrado.",
+      );
+      return;
+    }
+    setSelectedInstanceIds(matched);
+  };
+
+  const instancesById = useMemo(() => {
+    const map = new Map<string, any>();
+    for (const inst of (instances as any[]) || []) {
+      map.set(inst.id, inst);
+    }
+    return map;
+  }, [instances]);
 
   const { data: departments } = useQuery({
     queryKey: ["departments_list", activeCompanyId],
@@ -317,7 +353,7 @@ export function AiAgentsTab() {
     setName("");
     setAiType("Vendedor / SDR");
     setDescription("");
-    setInstanceId("all");
+    setSelectedInstanceIds([]);
     setDepartmentId("all");
     setUnitId("all");
     setProvider("default");
@@ -357,7 +393,13 @@ export function AiAgentsTab() {
     setName(agent.name);
     setAiType(agent.ai_type);
     setDescription(agent.description || "");
-    setInstanceId(agent.instance_id || "all");
+    const existingInstanceIds: string[] =
+      Array.isArray(agent.instance_ids) && agent.instance_ids.length > 0
+        ? agent.instance_ids
+        : agent.instance_id
+          ? [agent.instance_id]
+          : [];
+    setSelectedInstanceIds(existingInstanceIds);
     setDepartmentId(agent.department_id || "all");
     setUnitId(agent.unit_id || "all");
     setProvider(agent.provider || "default");
@@ -413,7 +455,8 @@ export function AiAgentsTab() {
         name,
         ai_type: aiType,
         description,
-        instance_id: instanceId === "all" ? null : instanceId,
+        instance_id: selectedInstanceIds.length > 0 ? selectedInstanceIds[0] : null,
+        instance_ids: selectedInstanceIds,
         department_id: departmentId === "all" ? null : departmentId,
         unit_id: unitId === "all" ? null : unitId,
         provider,
@@ -457,8 +500,11 @@ export function AiAgentsTab() {
           .eq("company_id", activeCompanyId!)
           .neq("id", editingId || "00000000-0000-0000-0000-000000000000");
 
-        if (payload.instance_id) {
-          resetMainQuery = resetMainQuery.eq("instance_id", payload.instance_id);
+        if (selectedInstanceIds.length > 0) {
+          const idList = selectedInstanceIds.join(",");
+          resetMainQuery = resetMainQuery.or(
+            `instance_id.in.(${idList}),instance_ids.ov.{${idList}}`,
+          );
         } else {
           resetMainQuery = resetMainQuery.is("instance_id", null);
         }
@@ -634,77 +680,69 @@ export function AiAgentsTab() {
                       </div>
 
                       <div className="space-y-2">
-                        <label className="text-sm font-medium flex items-center justify-between">
-                          <span>Canal de Atendimento / Instância</span>
+                        <label className="text-sm font-medium flex items-center justify-between gap-2">
+                          <span>Canais de Atendimento / Instâncias</span>
                           <span className="text-xs text-muted-foreground font-normal">
-                            Onde a IA irá responder
+                            {selectedInstanceIds.length === 0
+                              ? "Todos os canais (global)"
+                              : `${selectedInstanceIds.length} ${selectedInstanceIds.length === 1 ? "canal selecionado" : "canais selecionados"}`}
                           </span>
                         </label>
-                        <Select value={instanceId} onValueChange={setInstanceId}>
-                          <SelectTrigger className="h-10">
-                            <SelectValue placeholder="Todos os Canais (Atende qualquer canal)">
-                              {instanceId === "all" || !selectedInstance ? (
-                                <div className="flex items-center gap-2 truncate">
-                                  <Globe className="h-4 w-4 text-primary shrink-0" />
-                                  <span className="font-medium text-xs sm:text-sm truncate">
-                                    Todos os Canais (Atende qualquer canal/instância)
-                                  </span>
-                                </div>
-                              ) : (
-                                <div className="flex items-center justify-between w-full gap-2 pr-1">
-                                  <div className="flex items-center gap-2 truncate">
-                                    <ProviderIcon
-                                      provider={selectedInstance.provider}
-                                      network={selectedInstance.network}
-                                      className="h-4 w-4 shrink-0"
-                                    />
-                                    <span className="font-medium text-xs sm:text-sm truncate">
-                                      {selectedInstance.name || selectedInstance.instance_name}
-                                    </span>
-                                  </div>
-                                  {selectedInstance.units?.name ? (
-                                    <Badge
-                                      variant="secondary"
-                                      className="text-[10px] shrink-0 font-normal px-1.5 py-0 h-4"
-                                      style={
-                                        selectedInstance.units.color
-                                          ? { borderColor: `${selectedInstance.units.color}40` }
-                                          : undefined
-                                      }
-                                    >
-                                      {selectedInstance.units.name}
-                                    </Badge>
-                                  ) : (
-                                    <Badge
-                                      variant="outline"
-                                      className="text-[10px] shrink-0 font-normal px-1.5 py-0 h-4 bg-muted/40 text-muted-foreground"
-                                    >
-                                      Empresa Mãe
-                                    </Badge>
-                                  )}
-                                </div>
-                              )}
-                            </SelectValue>
-                          </SelectTrigger>
-                          <SelectContent className="z-[100] max-h-[320px]">
-                            <SelectItem value="all">
-                              <div className="flex items-center gap-2">
-                                <Globe className="h-4 w-4 text-primary shrink-0" />
-                                <span className="font-medium">Todos os Canais (Atende Geral)</span>
-                              </div>
-                            </SelectItem>
-                            <SelectSeparator />
+                        <div className="rounded-lg border bg-background overflow-hidden">
+                          <div className="flex flex-wrap items-center gap-1.5 px-2.5 py-2 border-b bg-muted/30">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant={selectedInstanceIds.length === 0 ? "default" : "outline"}
+                              className="h-7 text-xs px-2.5 gap-1.5"
+                              onClick={() => setSelectedInstanceIds([])}
+                            >
+                              <Globe className="h-3.5 w-3.5" />
+                              Todos os Canais
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              className="h-7 text-xs px-2.5"
+                              onClick={() => selectInstancesByNetwork("instagram")}
+                            >
+                              Todos do Instagram
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              className="h-7 text-xs px-2.5"
+                              onClick={() => selectInstancesByNetwork("whatsapp")}
+                            >
+                              Todos do WhatsApp
+                            </Button>
+                          </div>
 
+                          <div className="max-h-[220px] overflow-y-auto p-2 space-y-2">
                             {groupedInstances.matriz.length > 0 && (
-                              <SelectGroup>
-                                <SelectLabel className="flex items-center gap-1.5 text-xs text-muted-foreground font-medium py-1">
-                                  <Building2 className="h-3.5 w-3.5 text-primary/70" />
+                              <div className="space-y-1">
+                                <div className="flex items-center gap-1.5 px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">
+                                  <Building2 className="h-3 w-3 text-primary/70" />
                                   <span>Sede / Empresa Mãe</span>
-                                </SelectLabel>
-                                {groupedInstances.matriz.map((inst: any) => (
-                                  <SelectItem key={inst.id} value={inst.id}>
-                                    <div className="flex items-center justify-between w-full gap-2 pr-2">
-                                      <div className="flex items-center gap-2 truncate">
+                                </div>
+                                {groupedInstances.matriz.map((inst: any) => {
+                                  const checked = selectedInstanceIds.includes(inst.id);
+                                  return (
+                                    <label
+                                      key={inst.id}
+                                      className={`flex items-center justify-between gap-2 px-2 py-1.5 rounded-md cursor-pointer transition-colors text-xs sm:text-sm ${
+                                        checked
+                                          ? "bg-primary/10 border border-primary/30"
+                                          : "hover:bg-muted/50 border border-transparent"
+                                      }`}
+                                    >
+                                      <div className="flex items-center gap-2 min-w-0">
+                                        <Checkbox
+                                          checked={checked}
+                                          onCheckedChange={() => toggleInstanceSelection(inst.id)}
+                                        />
                                         <ProviderIcon
                                           provider={inst.provider}
                                           network={inst.network}
@@ -720,28 +758,37 @@ export function AiAgentsTab() {
                                       >
                                         Empresa Mãe
                                       </Badge>
-                                    </div>
-                                  </SelectItem>
-                                ))}
-                              </SelectGroup>
+                                    </label>
+                                  );
+                                })}
+                              </div>
                             )}
 
-                            {Object.entries(groupedInstances.byUnit).map(([uId, group], index) => (
-                              <SelectGroup key={uId}>
-                                {(groupedInstances.matriz.length > 0 || index > 0) && (
-                                  <SelectSeparator />
-                                )}
-                                <SelectLabel className="flex items-center gap-1.5 text-xs text-muted-foreground font-medium py-1">
+                            {Object.entries(groupedInstances.byUnit).map(([uId, group]) => (
+                              <div key={uId} className="space-y-1">
+                                <div className="flex items-center gap-1.5 px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">
                                   <MapPin
-                                    className="h-3.5 w-3.5 shrink-0"
+                                    className="h-3 w-3 shrink-0"
                                     style={{ color: group.unitColor || "#6366f1" }}
                                   />
                                   <span>{group.unitName}</span>
-                                </SelectLabel>
-                                {group.items.map((inst: any) => (
-                                  <SelectItem key={inst.id} value={inst.id}>
-                                    <div className="flex items-center justify-between w-full gap-2 pr-2">
-                                      <div className="flex items-center gap-2 truncate">
+                                </div>
+                                {group.items.map((inst: any) => {
+                                  const checked = selectedInstanceIds.includes(inst.id);
+                                  return (
+                                    <label
+                                      key={inst.id}
+                                      className={`flex items-center justify-between gap-2 px-2 py-1.5 rounded-md cursor-pointer transition-colors text-xs sm:text-sm ${
+                                        checked
+                                          ? "bg-primary/10 border border-primary/30"
+                                          : "hover:bg-muted/50 border border-transparent"
+                                      }`}
+                                    >
+                                      <div className="flex items-center gap-2 min-w-0">
+                                        <Checkbox
+                                          checked={checked}
+                                          onCheckedChange={() => toggleInstanceSelection(inst.id)}
+                                        />
                                         <ProviderIcon
                                           provider={inst.provider}
                                           network={inst.network}
@@ -762,13 +809,19 @@ export function AiAgentsTab() {
                                       >
                                         {group.unitName}
                                       </Badge>
-                                    </div>
-                                  </SelectItem>
-                                ))}
-                              </SelectGroup>
+                                    </label>
+                                  );
+                                })}
+                              </div>
                             ))}
-                          </SelectContent>
-                        </Select>
+                          </div>
+
+                          <div className="px-2.5 py-1.5 border-t bg-muted/20 text-[11px] text-muted-foreground">
+                            {selectedInstanceIds.length === 0
+                              ? "Modo global: atende todos os canais que não tenham um agente específico."
+                              : "Atenderá somente nos canais marcados acima (não vaza para outros canais)."}
+                          </div>
+                        </div>
                       </div>
                       <div className="space-y-2">
                         <label className="text-sm font-medium">Departamento</label>
@@ -1532,39 +1585,83 @@ export function AiAgentsTab() {
                   <div className="text-xs space-y-1">
                     <div className="flex justify-between items-center gap-2">
                       <span className="text-muted-foreground">Canal / Instância:</span>
-                      {agent.whatsapp_instances ? (
-                        <span className="font-medium inline-flex items-center gap-1.5 truncate max-w-[150px]">
-                          <ProviderIcon
-                            provider={agent.whatsapp_instances.provider}
-                            network={agent.whatsapp_instances.network}
-                            className="h-3.5 w-3.5 shrink-0"
-                          />
-                          <span className="truncate">{agent.whatsapp_instances.name}</span>
-                          {agent.whatsapp_instances.units?.name && (
-                            <span
-                              className="text-[10px] px-1 py-0 rounded font-normal shrink-0"
-                              style={{
-                                backgroundColor: agent.whatsapp_instances.units.color
-                                  ? `${agent.whatsapp_instances.units.color}20`
-                                  : undefined,
-                                color: agent.whatsapp_instances.units.color || undefined,
-                                border: `1px solid ${
-                                  agent.whatsapp_instances.units.color
-                                    ? `${agent.whatsapp_instances.units.color}40`
-                                    : "currentColor"
-                                }`,
-                              }}
-                            >
-                              {agent.whatsapp_instances.units.name}
+                      {(() => {
+                        const agentInstIds: string[] =
+                          Array.isArray(agent.instance_ids) && agent.instance_ids.length > 0
+                            ? agent.instance_ids
+                            : agent.instance_id
+                              ? [agent.instance_id]
+                              : [];
+                        const resolvedInsts = agentInstIds
+                          .map((id) => instancesById.get(id))
+                          .filter(Boolean);
+                        const primaryInst = resolvedInsts[0] || agent.whatsapp_instances;
+
+                        if (agentInstIds.length === 0 || !primaryInst) {
+                          return (
+                            <span className="font-medium inline-flex items-center gap-1.5 text-muted-foreground">
+                              <Globe className="h-3.5 w-3.5 shrink-0" />
+                              <span>Todos os Canais</span>
                             </span>
-                          )}
-                        </span>
-                      ) : (
-                        <span className="font-medium inline-flex items-center gap-1.5 text-muted-foreground">
-                          <Globe className="h-3.5 w-3.5 shrink-0" />
-                          <span>Todos os Canais</span>
-                        </span>
-                      )}
+                          );
+                        }
+
+                        if (agentInstIds.length > 1) {
+                          const allNames = resolvedInsts
+                            .map((i: any) => i.name || i.instance_name)
+                            .join(", ");
+                          return (
+                            <span
+                              className="font-medium inline-flex items-center gap-1.5 truncate max-w-[180px]"
+                              title={allNames}
+                            >
+                              <ProviderIcon
+                                provider={primaryInst.provider}
+                                network={primaryInst.network}
+                                className="h-3.5 w-3.5 shrink-0"
+                              />
+                              <span className="truncate">
+                                {primaryInst.name || primaryInst.instance_name}
+                              </span>
+                              <Badge
+                                variant="secondary"
+                                className="text-[10px] px-1.5 py-0 h-4 shrink-0"
+                              >
+                                +{agentInstIds.length - 1}
+                              </Badge>
+                            </span>
+                          );
+                        }
+
+                        return (
+                          <span className="font-medium inline-flex items-center gap-1.5 truncate max-w-[150px]">
+                            <ProviderIcon
+                              provider={primaryInst.provider}
+                              network={primaryInst.network}
+                              className="h-3.5 w-3.5 shrink-0"
+                            />
+                            <span className="truncate">{primaryInst.name}</span>
+                            {primaryInst.units?.name && (
+                              <span
+                                className="text-[10px] px-1 py-0 rounded font-normal shrink-0"
+                                style={{
+                                  backgroundColor: primaryInst.units.color
+                                    ? `${primaryInst.units.color}20`
+                                    : undefined,
+                                  color: primaryInst.units.color || undefined,
+                                  border: `1px solid ${
+                                    primaryInst.units.color
+                                      ? `${primaryInst.units.color}40`
+                                      : "currentColor"
+                                  }`,
+                                }}
+                              >
+                                {primaryInst.units.name}
+                              </span>
+                            )}
+                          </span>
+                        );
+                      })()}
                     </div>
                     <div className="flex justify-between">
                       <span className="text-muted-foreground">Departamento:</span>

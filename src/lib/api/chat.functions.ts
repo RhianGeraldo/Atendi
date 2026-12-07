@@ -2473,6 +2473,12 @@ export const editMessageAction = createServerFn({ method: "POST" })
     const instanceName = canal.instanceName;
     const provider = canal.provedor;
 
+    if (!canal.capacidades.edicao) {
+      throw new Error(
+        "Este canal não permite editar mensagens já enviadas (limitação da API oficial).",
+      );
+    }
+
     if (!host || !token || !instanceName) {
       throw new Error("A conexão WhatsApp desta conversa não está configurada corretamente.");
     }
@@ -2499,7 +2505,7 @@ export const editMessageAction = createServerFn({ method: "POST" })
           remoteMsgId: msg.remote_msg_id,
           message: textToSend,
         });
-      } else {
+      } else if (provider === "evogo") {
         await editEvogoMessage({
           host,
           token,
@@ -2507,6 +2513,8 @@ export const editMessageAction = createServerFn({ method: "POST" })
           remoteMsgId: msg.remote_msg_id,
           message: textToSend,
         });
+      } else {
+        throw new Error("Este canal não permite editar mensagens já enviadas.");
       }
     } catch (err: any) {
       console.error("WhatsApp Edit failed:", err);
@@ -2613,6 +2621,12 @@ export const deleteMessageAction = createServerFn({ method: "POST" })
     const instanceName = canal.instanceName;
     const provider = canal.provedor;
 
+    if (!canal.capacidades.exclusao) {
+      throw new Error(
+        "Este canal não permite apagar mensagens já enviadas (limitação da API oficial).",
+      );
+    }
+
     if (!host || !token || !instanceName) {
       throw new Error("A conexão WhatsApp desta conversa não está configurada.");
     }
@@ -2638,13 +2652,15 @@ export const deleteMessageAction = createServerFn({ method: "POST" })
           number: chatJid,
           remoteMsgId: msg.remote_msg_id,
         });
-      } else {
+      } else if (provider === "evogo") {
         await deleteEvogoMessage({
           host,
           token,
           number: chatJid,
           remoteMsgId: msg.remote_msg_id,
         });
+      } else {
+        throw new Error("Este canal não permite apagar mensagens já enviadas.");
       }
     } catch (err: any) {
       console.error("WhatsApp Delete failed:", err);

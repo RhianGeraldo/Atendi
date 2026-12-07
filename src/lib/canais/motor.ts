@@ -124,7 +124,15 @@ function montar(bruta: InstanciaBruta, canalDaConversa: string): CanalAberto {
   const empresa = Array.isArray(bruta.companies) ? bruta.companies[0] : bruta.companies;
 
   // O host da instância vence o global da empresa: é para isso que ele existe.
-  const hostGlobal = provedor === "stevo" ? empresa?.stevo_host : empresa?.evogo_host;
+  // `host` e `token` são exclusivos de EvoGo/Stevo; não expor para outros provedores
+  // evita que fluxos de edição/exclusão/conexão chamem EvoGo com chave de outra origem.
+  const isEvoOuStevo = provedor === "evogo" || provedor === "stevo";
+  const hostGlobal =
+    provedor === "stevo"
+      ? empresa?.stevo_host
+      : provedor === "evogo"
+        ? empresa?.evogo_host
+        : null;
   const redeFinal = (bruta.network as Rede) || redeDo(provedor, canalDaConversa);
 
   return {
@@ -135,8 +143,13 @@ function montar(bruta: InstanciaBruta, canalDaConversa: string): CanalAberto {
     status: bruta.status ?? null,
     companyId: bruta.company_id,
     unitId: bruta.unit_id,
-    host: bruta.custom_host || hostGlobal || null,
-    token: provedor === "stevo" ? bruta.stevo_api_key : bruta.evogo_api_key,
+    host: isEvoOuStevo ? bruta.custom_host || hostGlobal || null : null,
+    token:
+      provedor === "stevo"
+        ? bruta.stevo_api_key
+        : provedor === "evogo"
+          ? bruta.evogo_api_key
+          : null,
     instanceName: bruta.instance_name,
     contaId: bruta.oficial_phone_number_id,
     contaToken: bruta.oficial_access_token,

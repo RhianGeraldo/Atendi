@@ -594,13 +594,15 @@ export const aiAgentsTools: McpToolDefinition[] = [
             : args.unidade_id;
       }
       if (args.instancia_id !== undefined) {
-        updates.instance_id =
+        const resolvedInst =
           args.instancia_id === "all" ||
           args.instancia_id === "nenhum" ||
           args.instancia_id === "none" ||
           !args.instancia_id
             ? null
             : args.instancia_id;
+        updates.instance_id = resolvedInst;
+        updates.instance_ids = resolvedInst ? [resolvedInst] : [];
       }
       if (args.departamento_id !== undefined) {
         updates.department_id =
@@ -920,6 +922,13 @@ export const aiAgentsTools: McpToolDefinition[] = [
           !args.instancia_id
             ? null
             : args.instancia_id,
+        instance_ids:
+          args.instancia_id === "all" ||
+          args.instancia_id === "nenhum" ||
+          args.instancia_id === "none" ||
+          !args.instancia_id
+            ? []
+            : [args.instancia_id],
         department_id:
           args.departamento_id === "all" ||
           args.departamento_id === "nenhum" ||
@@ -1020,6 +1029,10 @@ export const aiAgentsTools: McpToolDefinition[] = [
         allowed_agent_ids: source.allowed_agent_ids,
         unit_id: args.unidade_destino_id !== undefined ? args.unidade_destino_id : source.unit_id,
         instance_id: args.instancia_destino_id !== undefined ? args.instancia_destino_id : null,
+        instance_ids:
+          args.instancia_destino_id !== undefined && args.instancia_destino_id
+            ? [args.instancia_destino_id]
+            : [],
         department_id: source.department_id,
       };
 

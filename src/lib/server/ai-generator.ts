@@ -456,14 +456,14 @@ export async function resolveAiAgentForConversation({
     }
   }
 
-  // 2. Prioridade 2: Agente ativo vinculado especificamente a este canal/instância
+  // 2. Prioridade 2: Agente ativo vinculado especificamente a este canal/instância (instance_id ou instance_ids)
   // Ordena por is_main_agent DESC e active_by_default DESC para escolher sempre o agente de entrada (ex: SDR)
   if (instanceId) {
     const { data: instanceAgents } = await supabaseAdmin
       .from("ai_agents")
       .select("id, name, is_main_agent, active_by_default, is_active")
       .eq("company_id", companyId)
-      .eq("instance_id", instanceId)
+      .or(`instance_id.eq.${instanceId},instance_ids.cs.{${instanceId}}`)
       .eq("is_active", true)
       .order("is_main_agent", { ascending: false })
       .order("active_by_default", { ascending: false })
@@ -2458,7 +2458,7 @@ export async function generateAndSendAiResponse(conversationId: string, companyI
             .from("ai_agents")
             .select("id, name, ai_type, is_main_agent, active_by_default")
             .eq("company_id", effectiveCompanyId)
-            .eq("instance_id", targetInstanceId)
+            .or(`instance_id.eq.${targetInstanceId},instance_ids.cs.{${targetInstanceId}}`)
             .eq("is_active", true)
             .neq("id", agent.id)
             .order("is_main_agent", { ascending: false })

@@ -218,6 +218,7 @@ export type Database = {
           handoff_department_id: string | null
           id: string
           instance_id: string | null
+          instance_ids: string[]
           is_active: boolean
           is_main_agent: boolean
           max_tokens: number
@@ -257,6 +258,7 @@ export type Database = {
           handoff_department_id?: string | null
           id?: string
           instance_id?: string | null
+          instance_ids?: string[]
           is_active?: boolean
           is_main_agent?: boolean
           max_tokens?: number
@@ -296,6 +298,7 @@ export type Database = {
           handoff_department_id?: string | null
           id?: string
           instance_id?: string | null
+          instance_ids?: string[]
           is_active?: boolean
           is_main_agent?: boolean
           max_tokens?: number
