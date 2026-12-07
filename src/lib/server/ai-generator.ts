@@ -10,6 +10,15 @@ import {
   queryCompanySkillOnDemand,
   resolveKnowledgeScopes,
 } from "./ai-context-builder";
+import {
+  buildDynamicStagePrompt,
+  detectFastTrackBuyingIntent,
+  formatSalesStrategyCompact,
+  normalizeSalesFunnelSteps,
+  resolveCurrentSalesState,
+  type ConversationSalesState,
+  type SalesFunnelStepConfig,
+} from "@/lib/sales-methodology";
 
 /**
  * Normaliza valores monetários para número float (ex: "R$ 1.500,50", "1500,00", 1500 -> 1500.5)
@@ -556,7 +565,7 @@ export async function generateAndSendAiResponse(conversationId: string, companyI
     const { data: conv, error: convErr } = await supabaseAdmin
       .from("conversations")
       .select(
-        "id, channel, ai_active, ai_agent_id, whatsapp_instance_id, contact_id, status, unit_id, current_session_id, contacts(name, phone, company_id, unit_id, instagram_username), whatsapp_instances(unit_id, company_id)",
+        "id, channel, ai_active, ai_agent_id, whatsapp_instance_id, contact_id, status, unit_id, current_session_id, sales_state, contacts(name, phone, company_id, unit_id, instagram_username), whatsapp_instances(unit_id, company_id)",
       )
       .eq("id", conversationId)
       .single();
@@ -934,7 +943,7 @@ export async function generateAndSendAiResponse(conversationId: string, companyI
     systemPromptParts.push(contextHeader);
 
     // Context Builder: Base Única da Empresa + Campanhas Vigentes + Índice de Skills (Progressive Disclosure)
-    const knowledgeScopes = resolveKnowledgeScopes(agent.knowledge_scopes);
+    const knowledgeScopes = resolveKnowledgeScopes(agent.knowledge_scopes, agent.role_template);
     const companyKnowledgeCtx = await fetchCompanyKnowledgeContext(effectiveCompanyId, agent.id);
     const { sections: knowledgeSections, hasOnDemandSkills } = buildCompanyKnowledgePromptSections({
       knowledge: companyKnowledgeCtx.knowledge,
@@ -943,6 +952,42 @@ export async function generateAndSendAiResponse(conversationId: string, companyI
       roleTemplate: agent.role_template,
       applyVars,
     });
+
+    // Motor Único de Processo de Vendas (State-Machine Prompting): injeta APENAS a etapa atual
+    let salesFunnelSteps: SalesFunnelStepConfig[] = [];
+    let currentSalesState: ConversationSalesState | null = null;
+    let dynamicStageSection = "";
+    let salesStrategySection = "";
+
+    if (knowledgeScopes.sales_process) {
+      salesFunnelSteps = normalizeSalesFunnelSteps((aiSettings as any)?.sales_coach_funnel_steps);
+      currentSalesState = resolveCurrentSalesState((conv as any).sales_state, salesFunnelSteps);
+
+      const lastContactMsg = [...(messages || [])]
+        .reverse()
+        .find((m) => m.sender_type === "contact");
+      const lastContactMsgText = lastContactMsg
+        ? lastContactMsg.content || lastContactMsg.transcription || ""
+        : "";
+      const fastTrackDetected = detectFastTrackBuyingIntent(lastContactMsgText);
+
+      const dynamicStage = buildDynamicStagePrompt({
+        mode: "autonomous_agent",
+        steps: salesFunnelSteps,
+        state: currentSalesState,
+        fastTrackDetected,
+      });
+
+      dynamicStageSection = dynamicStage.promptSection;
+
+      const rawSalesStrategy = (company.custom_variables as any)?.sales_strategy || null;
+      if (dynamicStage.shouldInjectStrategy && rawSalesStrategy) {
+        const formattedStrategy = formatSalesStrategyCompact(rawSalesStrategy);
+        if (formattedStrategy) {
+          salesStrategySection = `<estrategia_comercial>\n${formattedStrategy}\n</estrategia_comercial>`;
+        }
+      }
+    }
 
     const dynamicQueryHints = [
       hasOnDemandSkills
@@ -974,6 +1019,13 @@ export async function generateAndSendAiResponse(conversationId: string, companyI
 
     for (const section of knowledgeSections) {
       systemPromptParts.push(section);
+    }
+
+    if (dynamicStageSection) {
+      systemPromptParts.push(dynamicStageSection);
+    }
+    if (salesStrategySection) {
+      systemPromptParts.push(salesStrategySection);
     }
 
     if (agent.prompt_personality)
@@ -1476,6 +1528,44 @@ export async function generateAndSendAiResponse(conversationId: string, companyI
                 description: "Categoria específica do playbook (opcional).",
               },
             },
+          },
+        },
+      });
+    }
+
+    // Ferramenta nativa para Avançar Etapa no Processo de Vendas (State-Machine Compartilhada)
+    if (knowledgeScopes.sales_process && salesFunnelSteps.length > 0) {
+      tools.push({
+        type: "function",
+        function: {
+          name: "avancar_etapa_vendas",
+          description:
+            "Registra os micro-passos cumpridos na etapa atual do processo de vendas e avança (ou mantém) a etapa da conversa, retornando imediatamente as instruções da nova etapa. Use assim que cumprir os requisitos da etapa atual ou quando o cliente pedir para fechar/comprar diretamente (fast_track=true).",
+          parameters: {
+            type: "object",
+            properties: {
+              proxima_etapa_id: {
+                type: "string",
+                description:
+                  "ID exato da etapa de destino (ex: 'step_2', 'step_3', 'step_4', 'step_5') conforme listado no MAPA DO FUNIL.",
+              },
+              checklist_concluidos: {
+                type: "array",
+                items: { type: "string" },
+                description:
+                  "Lista dos IDs de micro-passos do checklist já concluídos até agora nesta conversa.",
+              },
+              fast_track: {
+                type: "boolean",
+                description:
+                  "Marque true apenas se o cliente deu sinal forte de compra/fechamento imediato (ex: pediu Pix/link/pacote para fechar agora).",
+              },
+              motivo: {
+                type: "string",
+                description: "Resumo curto do porquê avançou ou atualizou a etapa.",
+              },
+            },
+            required: ["proxima_etapa_id"],
           },
         },
       });
@@ -2048,6 +2138,65 @@ export async function generateAndSendAiResponse(conversationId: string, companyI
               `[ai-generator] Tool consultar_playbook retornou ${pbData.length} procedimentos para conv ${conv.id}`,
             );
           }
+        } else if (fnName === "avancar_etapa_vendas" && knowledgeScopes.sales_process) {
+          hasQueryTools = true;
+          const validIds = new Set(salesFunnelSteps.map((s) => s.id));
+          const requestedStepId =
+            typeof args.proxima_etapa_id === "string" && validIds.has(args.proxima_etapa_id)
+              ? args.proxima_etapa_id
+              : currentSalesState?.current_step_id || salesFunnelSteps[0]?.id || "step_1";
+
+          const targetIdx = salesFunnelSteps.findIndex((s) => s.id === requestedStepId);
+          const completedStepIds = Array.from(
+            new Set([
+              ...(currentSalesState?.completed_step_ids || []),
+              ...salesFunnelSteps.slice(0, Math.max(0, targetIdx)).map((s) => s.id),
+            ]),
+          );
+          const incomingChecklist = Array.isArray(args.checklist_concluidos)
+            ? args.checklist_concluidos.filter((x: any): x is string => typeof x === "string")
+            : [];
+          const completedChecklistIds = Array.from(
+            new Set([...(currentSalesState?.completed_checklist_ids || []), ...incomingChecklist]),
+          );
+
+          const nextSalesState: ConversationSalesState = {
+            current_step_id: requestedStepId,
+            completed_step_ids: completedStepIds,
+            completed_checklist_ids: completedChecklistIds,
+            fast_track: Boolean(args.fast_track || currentSalesState?.fast_track),
+            updated_at: new Date().toISOString(),
+            updated_by: "ai_agent",
+          };
+          currentSalesState = nextSalesState;
+
+          await supabaseAdmin
+            .from("conversations")
+            .update({ sales_state: nextSalesState as any })
+            .eq("id", conv.id);
+
+          const updatedStage = buildDynamicStagePrompt({
+            mode: "autonomous_agent",
+            steps: salesFunnelSteps,
+            state: nextSalesState,
+            fastTrackDetected: nextSalesState.fast_track,
+          });
+
+          const rawSalesStrategy = (company.custom_variables as any)?.sales_strategy || null;
+          const strategyText =
+            updatedStage.shouldInjectStrategy && rawSalesStrategy
+              ? formatSalesStrategyCompact(rawSalesStrategy)
+              : "";
+
+          toolExecutionResults[call.id] = {
+            sucesso: true,
+            etapa_atual: updatedStage.activeStep.title,
+            instrucoes_nova_etapa: updatedStage.promptSection,
+            ...(strategyText ? { estrategia_comercial: strategyText } : {}),
+          };
+          console.log(
+            `[ai-generator] Tool avancar_etapa_vendas -> ${requestedStepId} (fast_track=${nextSalesState.fast_track}) para conv ${conv.id}`,
+          );
         } else if (fnName === "consultar_conhecimento_empresa") {
           hasQueryTools = true;
           const queryText = typeof args.topico_ou_slug === "string" ? args.topico_ou_slug : "";

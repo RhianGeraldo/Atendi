@@ -12,6 +12,7 @@ export interface KnowledgeScopes {
   catalog: boolean;
   playbook: boolean;
   useful_links: boolean;
+  sales_process: boolean;
 }
 
 export const DEFAULT_KNOWLEDGE_SCOPES: KnowledgeScopes = {
@@ -22,6 +23,7 @@ export const DEFAULT_KNOWLEDGE_SCOPES: KnowledgeScopes = {
   catalog: true,
   playbook: true,
   useful_links: true,
+  sales_process: true,
 };
 
 export interface UsefulLink {
@@ -114,9 +116,17 @@ export const ROLE_TEMPLATES: Record<
   },
 };
 
-export function resolveKnowledgeScopes(raw: any): KnowledgeScopes {
+export function resolveKnowledgeScopes(raw: any, roleTemplate?: string | null): KnowledgeScopes {
+  const defaultSalesProcess =
+    roleTemplate === "billing" ||
+    roleTemplate === "support" ||
+    roleTemplate === "scheduling" ||
+    roleTemplate === "sdr_triage"
+      ? false
+      : true;
+
   if (!raw || typeof raw !== "object") {
-    return { ...DEFAULT_KNOWLEDGE_SCOPES };
+    return { ...DEFAULT_KNOWLEDGE_SCOPES, sales_process: defaultSalesProcess };
   }
   return {
     company_profile: raw.company_profile !== false,
@@ -126,6 +136,7 @@ export function resolveKnowledgeScopes(raw: any): KnowledgeScopes {
     catalog: raw.catalog !== false,
     playbook: raw.playbook !== false,
     useful_links: raw.useful_links !== false,
+    sales_process: typeof raw.sales_process === "boolean" ? raw.sales_process : defaultSalesProcess,
   };
 }
 
@@ -423,25 +434,61 @@ export async function queryCompanySkillOnDemand(
   };
 }
 
+function truncateBlock(text: string | null | undefined, maxChars: number): string {
+  const clean = String(text || "").trim();
+  if (!clean) return "";
+  return clean.length > maxChars ? `${clean.slice(0, maxChars).trim()}...` : clean;
+}
+
 /**
- * Resumo compacto da Base Única da Empresa + Campanhas Vigentes para o Sales Coach,
- * garantindo que IAs de atendimento e Sales Coach sigam exatamente as mesmas regras.
+ * Resumo compacto e com teto de tokens da Base Única da Empresa + Campanhas Vigentes
+ * especificamente para o Live Sales Coach (sem instruções de tools que o Coach não possui).
  */
-export async function getCompanyKnowledgeSummaryForCoach(companyId: string): Promise<string> {
+export async function getCompanyKnowledgeSummaryForCoach(
+  companyId: string,
+  options?: { includePaymentRules?: boolean },
+): Promise<string> {
   try {
     const { knowledge, skills } = await fetchCompanyKnowledgeContext(companyId, null);
-    const { sections } = buildCompanyKnowledgePromptSections({
-      knowledge,
-      skills,
-      scopes: {
-        ...DEFAULT_KNOWLEDGE_SCOPES,
-        catalog: false,
-        playbook: false,
-      },
-      roleTemplate: null,
-      applyVars: (t) => t,
-    });
-    return sections.join("\n\n");
+    const blocks: string[] = [];
+
+    if (knowledge) {
+      const brand = truncateBlock(knowledge.brand_summary, 320);
+      if (brand) blocks.push(`SOBRE A EMPRESA: ${brand}`);
+
+      const tone = truncateBlock(knowledge.tone_of_voice, 240);
+      if (tone) blocks.push(`TOM DE VOZ: ${tone}`);
+
+      const offered = truncateBlock(knowledge.services_offered, 320);
+      if (offered) blocks.push(`SERVIÇOS QUE ATENDEMOS: ${offered}`);
+
+      const notOffered = truncateBlock(knowledge.services_not_offered, 240);
+      if (notOffered) blocks.push(`O QUE NÃO ATENDEMOS: ${notOffered}`);
+
+      const ethics = truncateBlock(knowledge.ethics_and_forbidden, 280);
+      if (ethics) blocks.push(`ÉTICA E PROIBIÇÕES: ${ethics}`);
+
+      const globalRules = truncateBlock(knowledge.global_rules, 320);
+      if (globalRules) blocks.push(`REGRAS GERAIS: ${globalRules}`);
+
+      if (options?.includePaymentRules !== false) {
+        const pay = truncateBlock(knowledge.payment_rules, 280);
+        if (pay) blocks.push(`POLÍTICA DE PAGAMENTO: ${pay}`);
+      }
+    }
+
+    const campaignSkills = skills.filter((s) => s.category === "campaign").slice(0, 3);
+    if (campaignSkills.length > 0) {
+      const campaignLines = campaignSkills.map((c) => {
+        const windowLabel = c.ends_at ? ` (até ${formatDateBR(c.ends_at)})` : "";
+        const summary = truncateBlock(c.content, 200);
+        return `- ${c.title}${windowLabel}: ${summary || truncateBlock(c.trigger_description, 140)}`;
+      });
+      blocks.push(`CAMPANHAS VIGENTES:\n${campaignLines.join("\n")}`);
+    }
+
+    const joined = blocks.join("\n");
+    return joined.length > 2400 ? `${joined.slice(0, 2400).trim()}...` : joined;
   } catch (err) {
     console.warn("[ai-context-builder] Erro ao carregar base da empresa para Sales Coach:", err);
     return "";

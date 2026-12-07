@@ -62,6 +62,7 @@ const DEFAULT_KNOWLEDGE_SCOPES = {
   catalog: true,
   playbook: true,
   useful_links: true,
+  sales_process: true,
 };
 
 const ROLE_TEMPLATE_OPTIONS = [
@@ -121,6 +122,11 @@ const KNOWLEDGE_SCOPE_ITEMS: Array<{
   { key: "catalog", label: "Catálogo (Valores/Combos)", desc: "Ferramenta buscar_servicos_combos" },
   { key: "playbook", label: "Playbook Clínico/Comercial", desc: "Ferramenta consultar_playbook" },
   { key: "useful_links", label: "Links Oficiais", desc: "Portal do Cliente e links cadastrados" },
+  {
+    key: "sales_process",
+    label: "Processo de Vendas (Passo a Passo)",
+    desc: "Mesma trilha dinâmica de etapas e técnicas do Live Sales Coach",
+  },
 ];
 
 export function AiAgentsTab() {
@@ -847,7 +853,21 @@ export function AiAgentsTab() {
                             <Sparkles className="h-4 w-4 text-primary" />
                             Papel Pronto (Dispensa escrever prompt gigante)
                           </label>
-                          <Select value={roleTemplate} onValueChange={setRoleTemplate}>
+                          <Select
+                            value={roleTemplate}
+                            onValueChange={(val) => {
+                              setRoleTemplate(val);
+                              const isNonSalesRole =
+                                val === "billing" ||
+                                val === "support" ||
+                                val === "scheduling" ||
+                                val === "sdr_triage";
+                              setKnowledgeScopes((prev) => ({
+                                ...prev,
+                                sales_process: val === "sales_warmup" ? true : !isNonSalesRole,
+                              }));
+                            }}
+                          >
                             <SelectTrigger className="bg-background">
                               <SelectValue placeholder="Escolha o papel deste agente" />
                             </SelectTrigger>

@@ -55,6 +55,16 @@ import { persistirAvatarContatoNoStorage } from "../avatar-storage";
 import { generateAndSendAiResponse } from "@/lib/server/ai-generator";
 import { dispatchBackgroundTask } from "@/lib/server/ai-queue";
 import { triggerAudioTranscription } from "@/lib/server/evogo-webhook";
+import {
+  DEFAULT_SALES_FUNNEL_STEPS,
+  buildDynamicStagePrompt,
+  detectFastTrackBuyingIntent,
+  formatSalesStrategyCompact,
+  normalizeSalesFunnelSteps,
+  resolveCurrentSalesState,
+  type ConversationSalesState,
+  type SalesFunnelStepConfig,
+} from "@/lib/sales-methodology";
 
 const chatJidCache = new Map<string, { jid: string; expiresAt: number }>();
 
@@ -3432,6 +3442,16 @@ export interface LiveSalesCoachData {
     status: "completed" | "in_progress" | "pending";
     description?: string;
   }>;
+  current_step_id?: string;
+  current_stage_technique?: string;
+  current_stage_checklist?: Array<{
+    id: string;
+    label: string;
+    done: boolean;
+    required?: boolean;
+  }>;
+  current_stage_forbidden?: string[];
+  fast_track_active?: boolean;
   tactical_suggestion: {
     objective: string;
     strategy: string;
@@ -3461,57 +3481,20 @@ export interface LiveSalesCoachData {
     detected: boolean;
     label?: string | null;
   };
+  token_usage?: {
+    prompt_tokens?: number;
+    completion_tokens?: number;
+    model?: string;
+  };
   last_analyzed_message_id?: string;
   awaiting_first_reply?: boolean;
 }
 
-export interface SalesCoachFunnelStepConfig {
-  id: string;
-  title: string;
-  description: string;
-}
+export type SalesCoachFunnelStepConfig = SalesFunnelStepConfig;
+export const DEFAULT_SALES_COACH_FUNNEL_STEPS: SalesFunnelStepConfig[] = DEFAULT_SALES_FUNNEL_STEPS;
 
-export const DEFAULT_SALES_COACH_FUNNEL_STEPS: SalesCoachFunnelStepConfig[] = [
-  {
-    id: "step_1",
-    title: "Abordagem & Conexão",
-    description: "Acolha o lead, identifique origem/interesse e abra o diálogo.",
-  },
-  {
-    id: "step_2",
-    title: "Descoberta & Qualificação",
-    description: "Entenda a necessidade, urgência, contexto e perfil do cliente.",
-  },
-  {
-    id: "step_3",
-    title: "Apresentação de Valor",
-    description: "Conecte a oferta e diferenciais do Playbook à necessidade do cliente.",
-  },
-  {
-    id: "step_4",
-    title: "Proposta & Objeções",
-    description: "Ancore valor, apresente condições comerciais e contorne objeções.",
-  },
-  {
-    id: "step_5",
-    title: "Fechamento da Venda",
-    description: "Conduza para decisão final, envio do link/pagamento ou confirmação do pedido.",
-  },
-];
-
-function resolveSalesCoachFunnelSteps(aiSettings: any): SalesCoachFunnelStepConfig[] {
-  const custom = aiSettings?.sales_coach_funnel_steps;
-  if (Array.isArray(custom) && custom.length >= 2) {
-    const valid = custom
-      .filter((s: any) => s && typeof s.title === "string" && s.title.trim().length > 0)
-      .map((s: any, idx: number) => ({
-        id: s.id || `step_${idx + 1}`,
-        title: s.title.trim(),
-        description: typeof s.description === "string" ? s.description.trim() : "",
-      }));
-    if (valid.length >= 2) return valid;
-  }
-  return DEFAULT_SALES_COACH_FUNNEL_STEPS;
+function resolveSalesCoachFunnelSteps(aiSettings: any): SalesFunnelStepConfig[] {
+  return normalizeSalesFunnelSteps(aiSettings?.sales_coach_funnel_steps);
 }
 
 function hasRealContactName(name?: string | null): boolean {
@@ -3675,7 +3658,7 @@ function buildFocusedPlaybookContext(
       if (contentNorm.includes(token)) score += 1;
     }
 
-    if (proc.category === "policy") score += 0.5;
+    if (proc.category === "policy") score += 1.5;
     if (
       includePricingAndObjections &&
       (proc.category === "pricing" || proc.category === "objection_script")
@@ -3777,7 +3760,9 @@ export const liveSalesCoachAction = createServerFn({ method: "POST" })
       .select(
         `
         id,
+        status,
         unit_id,
+        sales_state,
         whatsapp_instance_id,
         contacts(
           id,
@@ -3841,6 +3826,7 @@ export const liveSalesCoachAction = createServerFn({ method: "POST" })
         hasOpenOpp: false,
       });
 
+      const firstStep = configuredFunnelSteps[0];
       const initialGuidance: LiveSalesCoachData = {
         score: 10,
         score_breakdown: { empatia: 10, investigacao: 10, playbook: 10, conducao: 10 },
@@ -3850,11 +3836,21 @@ export const liveSalesCoachAction = createServerFn({ method: "POST" })
           status: idx === 0 ? "in_progress" : "pending",
           description: step.description,
         })),
+        current_step_id: firstStep?.id || "step_1",
+        current_stage_technique: firstStep?.sales_technique || "Rapport + Espelhamento",
+        current_stage_checklist: (firstStep?.checklist || []).map((item) => ({
+          id: item.id,
+          label: item.label,
+          done: item.id.includes("nome") ? contactHasRealName : false,
+          required: item.required !== false,
+        })),
+        current_stage_forbidden: firstStep?.forbidden_actions || [],
+        fast_track_active: false,
         tactical_suggestion: {
           objective: contactHasRealName
             ? `${sellerFirstName}, apresente-se e dê as boas-vindas para ${safeContactGreetingName}.`
             : `${sellerFirstName}, apresente-se, acolha o contato e pergunte o nome do cliente.`,
-          strategy: "Apresentação + acolhimento + descoberta inicial",
+          strategy: firstStep?.sales_technique || "Apresentação + acolhimento + descoberta inicial",
           suggested_speech: contactHasRealName
             ? `Olá, ${safeContactGreetingName}! Tudo bem? Aqui é ${sellerSelfIntro}. Como posso te ajudar hoje?`
             : `Olá! Tudo bem? Aqui é ${sellerSelfIntro}. Qual é o seu nome e como posso te ajudar hoje?`,
@@ -3927,10 +3923,47 @@ export const liveSalesCoachAction = createServerFn({ method: "POST" })
         hasOpenOpp,
       });
 
+      // Hidrata campos do novo formato caso a análise em cache seja anterior à atualização (0 tokens)
+      const cachedActiveIdx = (() => {
+        const steps = cachedData.funnel_steps || [];
+        const inProg = steps.findIndex((s) => s.status === "in_progress");
+        if (inProg !== -1) return inProg;
+        const firstPending = steps.findIndex((s) => s.status === "pending");
+        if (firstPending !== -1) return firstPending;
+        return Math.max(0, steps.length - 1);
+      })();
+      const cachedStepCfg = configuredFunnelSteps[cachedActiveIdx] || configuredFunnelSteps[0];
+      const savedDoneSet = new Set(
+        Array.isArray((conv as any).sales_state?.completed_checklist_ids)
+          ? (conv as any).sales_state.completed_checklist_ids
+          : [],
+      );
+      const hydratedChecklist =
+        Array.isArray(cachedData.current_stage_checklist) &&
+        cachedData.current_stage_checklist.length > 0
+          ? cachedData.current_stage_checklist
+          : (cachedStepCfg?.checklist || []).map((item) => ({
+              id: item.id,
+              label: item.label,
+              required: item.required !== false,
+              done: savedDoneSet.has(item.id),
+            }));
+
       return {
         success: true,
         cached: true,
-        data: { ...cachedData, system_actions: syncedActions },
+        data: {
+          ...cachedData,
+          current_step_id: cachedData.current_step_id || cachedStepCfg?.id,
+          current_stage_technique:
+            cachedData.current_stage_technique ||
+            cachedStepCfg?.sales_technique ||
+            cachedData.tactical_suggestion?.strategy,
+          current_stage_checklist: hydratedChecklist,
+          current_stage_forbidden:
+            cachedData.current_stage_forbidden || cachedStepCfg?.forbidden_actions || [],
+          system_actions: syncedActions,
+        },
         lastAnalyzedAt: latestAnalysis.created_at,
       };
     }
@@ -4026,7 +4059,7 @@ export const liveSalesCoachAction = createServerFn({ method: "POST" })
     const activePlaybookProcs = ((playbookProcsRes as any).data || []) as any[];
     const salesStrategy = ((company as any)?.custom_variables as any)?.sales_strategy || null;
 
-    // 6. Janela focada (últimas 10 mensagens reais) + detecção de intenção de compra/preço/objeção
+    // 6. Janela focada (últimas 10 mensagens reais com cap por mensagem) + máquina de etapas
     const contactMsgCount = messages.filter((m) => m.sender_type === "contact").length;
     const agentMsgCount = messages.filter((m) => m.sender_type === "agent").length;
 
@@ -4034,18 +4067,20 @@ export const liveSalesCoachAction = createServerFn({ method: "POST" })
     const formattedHistory = recentWindow
       .map((m, idx) => {
         const role = m.sender_type === "contact" ? contactName : sellerFirstName;
-        const text =
+        const rawText =
           m.media_type === "text"
-            ? m.content
+            ? m.content || ""
             : m.transcription
               ? `[Áudio transcrito]: ${m.transcription}`
               : `[Mídia: ${m.media_type}]`;
+        const text = rawText.length > 450 ? `${rawText.slice(0, 450)}...` : rawText;
         const isLast = idx === recentWindow.length - 1;
         return isLast ? `>>> [ÚLTIMA MENSAGEM] ${role}: ${text}` : `${role}: ${text}`;
       })
       .join("\n");
 
-    const prevMemory = (latestAnalysis?.structured_data as any)?.facts_memory;
+    const prevStructured = latestAnalysis?.structured_data as LiveSalesCoachData | undefined;
+    const prevMemory = prevStructured?.facts_memory;
     const prevMemoryText = prevMemory
       ? [
           prevMemory.conversation_summary || "",
@@ -4068,21 +4103,73 @@ export const liveSalesCoachAction = createServerFn({ method: "POST" })
       /caro|pensar|marido|esposo|s[óo]cio|depois|sem dinheiro|apertad|outro lugar|concorrente|vou ver/i.test(
         clientMessagesText,
       );
+    const fastTrackDetected = detectFastTrackBuyingIntent(clientMessagesText);
 
-    // Mini-RAG seletivo: injeta apenas os itens relevantes do Playbook e Catálogo (60%-80% menos tokens!)
+    // Resolver estado atual do funil (compartilhado com IA de Vendas em conversations.sales_state!)
+    const inferredStateFromPrevAnalysis: Partial<ConversationSalesState> | null =
+      prevStructured?.funnel_steps && prevStructured.funnel_steps.length > 0
+        ? {
+            current_step_id:
+              prevStructured.current_step_id ||
+              prevStructured.funnel_steps.find((s) => s.status === "in_progress")?.id ||
+              prevStructured.funnel_steps.find((s) => s.status === "pending")?.id ||
+              configuredFunnelSteps[0]?.id,
+            completed_step_ids: prevStructured.funnel_steps
+              .filter((s) => s.status === "completed")
+              .map((s) => s.id),
+            completed_checklist_ids: (prevStructured.current_stage_checklist || [])
+              .filter((c) => c.done)
+              .map((c) => c.id),
+            fast_track: Boolean(prevStructured.fast_track_active),
+          }
+        : null;
+
+    const currentSalesState: ConversationSalesState =
+      agentMsgCount === 0
+        ? {
+            current_step_id: configuredFunnelSteps[0]?.id || "step_1",
+            completed_step_ids: [],
+            completed_checklist_ids: contactHasRealName ? ["step_1_nome"] : [],
+            fast_track: fastTrackDetected,
+          }
+        : resolveCurrentSalesState(
+            (conv as any).sales_state || inferredStateFromPrevAnalysis,
+            configuredFunnelSteps,
+          );
+
+    const dynamicStage = buildDynamicStagePrompt({
+      mode: "live_coach",
+      steps: configuredFunnelSteps,
+      state: currentSalesState,
+      fastTrackDetected,
+      sellerName: sellerFirstName,
+    });
+
+    // Contexto cirúrgico por etapa (só injeta Playbook, Catálogo e Estratégia quando a etapa exige ou Fast-Track!)
     const queryTokens = extractSearchTokens(`${clientMessagesText} ${prevMemoryText}`);
-    const showFullPricing = clientWantsPriceOrBuy || clientHasObjection || agentMsgCount >= 2;
+    const allowFullPricing =
+      dynamicStage.shouldInjectCatalog || clientWantsPriceOrBuy || clientHasObjection;
+    const allowStrategy =
+      dynamicStage.shouldInjectStrategy || clientWantsPriceOrBuy || clientHasObjection;
+    const allowPlaybook =
+      dynamicStage.shouldInjectPlaybook || clientWantsPriceOrBuy || clientHasObjection;
 
-    const playbookSummary = buildFocusedPlaybookContext(
-      activePlaybookProcs,
-      queryTokens,
-      showFullPricing,
-    );
-    const catalogSummary = buildFocusedCatalogContext(activePackages, queryTokens, showFullPricing);
+    const playbookSummary = allowPlaybook
+      ? buildFocusedPlaybookContext(activePlaybookProcs, queryTokens, allowFullPricing)
+      : "";
+    const catalogSummary = allowFullPricing
+      ? buildFocusedCatalogContext(activePackages, queryTokens, true)
+      : dynamicStage.activeStepIdx >= 1
+        ? buildFocusedCatalogContext(activePackages, queryTokens, false)
+        : "";
+    const formattedStrategy =
+      allowStrategy && salesStrategy ? formatSalesStrategyCompact(salesStrategy) : "";
 
-    // 7. Montar o System Prompt especializado do Live Sales Coach
+    // 7. Montar o System Prompt especializado do Live Sales Coach (enxuto e focado na etapa atual)
     const { getCompanyKnowledgeSummaryForCoach } = await import("@/lib/server/ai-context-builder");
-    const companyKnowledgeSummary = await getCompanyKnowledgeSummaryForCoach(companyId);
+    const companyKnowledgeSummary = await getCompanyKnowledgeSummaryForCoach(companyId, {
+      includePaymentRules: allowFullPricing,
+    });
     const customPrompt = aiSettings.sales_coach_prompt || "";
     const funnelStepsTemplate = JSON.stringify(
       configuredFunnelSteps.map((s) => ({
@@ -4092,126 +4179,98 @@ export const liveSalesCoachAction = createServerFn({ method: "POST" })
         description: s.description || "Explicação curta do status da etapa",
       })),
       null,
-      4,
+      2,
+    );
+    const activeChecklistTemplate = JSON.stringify(
+      (dynamicStage.activeStep.checklist || []).map((c) => ({
+        id: c.id,
+        label: c.label,
+        done: false,
+        required: c.required !== false,
+      })),
+      null,
+      2,
     );
 
     const stageAndScoringGuardrail =
       agentMsgCount === 0
         ? `=== REGRAS OBRIGATÓRIAS DE INÍCIO DE ATENDIMENTO ===
-- Mensagens do cliente até agora: ${contactMsgCount}
-- Mensagens enviadas por ${sellerFirstName} até agora: 0 (ZERO — ${sellerFirstName} ainda NÃO respondeu!)
-- REGRA CRÍTICA DE ETAPAS: Como ${sellerFirstName} ainda não respondeu, a Etapa 1 OBRIGATORIAMENTE deve ter status "in_progress" e TODAS as demais etapas devem ter status "pending". NUNCA marque a Etapa 1 como "completed" só porque o cliente mandou a primeira mensagem!
-- REGRA CRÍTICA DE NOTA: Como o atendimento ainda nem começou, NÃO penalize ${sellerFirstName} com nota 5.0 ou baixa e NÃO gere alertas de erro ("danger" ou "warning"). Retorne score 10.0.
-- REGRA CRÍTICA DA 1ª MENSAGEM DE ABORDAGEM:
-  1. Apresente-se primeiro (use "${sellerSelfIntro}", nunca diga "Aqui é o Admin").
-  2. Acolha brevemente o que o cliente acabou de escrever.
-  ${!contactHasRealName ? `3. NOME DESCONHECIDO: O perfil do WhatsApp só tem "${contact.name || "número/emoji"}". NUNCA use "${contact.name || ""}" nem emoji/telefone como nome! Pergunte o NOME do cliente nesta 1ª resposta antes de fazer perguntas íntimas ou técnicas profundas!` : `3. Chame o cliente pelo nome (${safeContactGreetingName}) e faça uma pergunta aberta leve de conexão.`}
-  ${!contact.source ? "4. Se couber naturalmente sem parecer robótico, pode também perguntar como nos conheceu (ou deixe para a próxima mensagem após ela responder o nome)." : ""}`
+- Mensagens do cliente até agora: ${contactMsgCount} | Mensagens de ${sellerFirstName}: 0 (ainda NÃO respondeu!)
+- Etapa 1 OBRIGATORIAMENTE "in_progress" e demais "pending". Score obrigatório: 10.0. Sem alertas "danger"/"warning".
+- 1ª MENSAGEM DE ABORDAGEM:
+  1. Apresente-se primeiro como "${sellerSelfIntro}" (nunca diga "Aqui é o Admin").
+  2. Acolha brevemente o que o cliente escreveu.
+  ${!contactHasRealName ? `3. NOME DESCONHECIDO: O perfil só tem "${contact.name || "número/emoji"}". NUNCA use isso como nome! Pergunte o NOME do cliente nesta 1ª resposta.` : `3. Chame o cliente pelo nome (${safeContactGreetingName}) e faça uma pergunta aberta leve de conexão.`}`
         : `=== REGRAS OBRIGATÓRIAS DE AVALIAÇÃO JUSTA E ETAPAS ===
 - Mensagens do cliente: ${contactMsgCount} | Mensagens de ${sellerFirstName}: ${agentMsgCount}
-- AVALIAÇÃO JUSTA: Avalie APENAS o que já aconteceu até este momento da conversa. NUNCA diminua a nota de ${sellerFirstName} porque etapas futuras (como proposta ou fechamento) ainda não aconteceram! Se ela conduziu bem o início da conversa, a nota deve ser alta (8.0 a 10.0).
-- PROGRESSÃO REAL DE ETAPAS: Uma etapa só pode receber status "completed" se houver evidência clara nas mensagens de ${sellerFirstName} de que ela cumpriu o objetivo daquela etapa. Jamais pule etapas sem conversa real.
-${!contactHasRealName ? `- ATENÇÃO: O nome real do cliente ainda é DESCONHECIDO (salvo apenas como "${contact.name || "vazio"}"). NUNCA chame o cliente por emoji ou número de telefone! Se o cliente já disse o nome no histórico acima, gere a ação "set_name" para salvar; se ainda não disse, peça para ${sellerFirstName} perguntar o nome.` : ""}`;
+- AVALIAÇÃO JUSTA: Avalie APENAS o que já aconteceu até aqui. NUNCA penalize por etapas futuras ainda não iniciadas.
+- PROGRESSÃO REAL: Só marque a Etapa ${dynamicStage.activeStepIdx + 1} como "completed" se houver evidência clara de que o critério de avanço foi cumprido (ou Fast-Track).
+${!contactHasRealName ? `- ATENÇÃO: Nome real do cliente ainda é DESCONHECIDO ("${contact.name || "vazio"}"). NUNCA chame por emoji ou telefone! Se o cliente já disse o nome, gere ação "set_name"; senão, peça para ${sellerFirstName} perguntar.` : ""}`;
 
     const systemPrompt = `Você é o Diretor Comercial e Sales Coach AO VIVO da empresa "${company?.name || "Empresa"}".
-Você está falando diretamente no ouvido de ${sellerFirstName} (quem está atendendo o cliente agora no WhatsApp/Instagram), ditando exatamente o próximo passo para conduzir a conversa até o fechamento da venda.
+Você fala diretamente no ouvido de ${sellerFirstName} no WhatsApp/Instagram, guiando passo a passo de forma mastigada e cristalina até o fechamento da venda.
 
-Seu papel diretivo:
-1. Avalie a condução da venda até aqui de forma justa e proporcional ao momento atual da conversa (0 a 10).
-2. Marque na trilha de etapas exatamente o que já foi concluído, em qual etapa ${sellerFirstName} está AGORA e o que falta até o fechamento.
-3. Dite em 1 frase curta e direta, chamando pelo nome ("${sellerFirstName}, faça isso..."), o que ela precisa falar ou perguntar AGORA para o cliente.
-4. Entregue a mensagem pronta e natural para ela enviar com 1 clique.
-5. Se ${sellerFirstName} cometeu algum deslize real (ex: jogou preço sem gerar valor, não investigou a necessidade, deixou sem CTA), dê um alerta direto e construtivo chamando pelo nome. Se não houve erro, deixe "live_corrections" vazio [].
-6. Monte o checklist de ações operacionais que ela deve marcar com 1 clique agora (ex: preencher origem, vincular unidade, criar oportunidade no CRM, agendar follow-up).
+${dynamicStage.promptSection}
 
 ${stageAndScoringGuardrail}
 
-=== REGRAS DE ALTA CONVERSÃO NO WHATSAPP ===
-- CONDUÇÃO FLEXÍVEL (FOCO NA VENDA):
-  * LEAD FRIO/MORNO: conduza por partes — primeiro apresentação + nome, depois qualificação leve (ex: se já fez antes, qual região/necessidade), depois valor/diferenciais e só então pacotes/preços e fechamento.
-  * LEAD QUENTE (JÁ CHEGA QUERENDO COMPRAR/FECHAR): NÃO trave com burocracia! Se o cliente já pedir para fechar, perguntar Pix/parcelamento ou disser exatamente o pacote que quer, acolha, peça o nome de forma leve (se faltar) e conduza diretamente para a oferta/fechamento (Fast-Track) usando os valores reais do Catálogo!
-- COPY CURTA E HUMANA: A "suggested_speech" deve ter NO MÁXIMO 2 a 3 linhas curtas, linguagem natural de WhatsApp, fazendo APENAS 1 pergunta por vez e sempre terminando com um gancho de resposta (micro-compromisso). Nunca escreva textões ou e-mails.
-- OBJEÇÕES (MÉTODO AIP): Se o cliente levantar objeção ("tá caro", "vou pensar", "vou ver com meu marido/sócio"), aplique Acolher -> Isolar a dúvida -> Pivotar usando os argumentos do Playbook ou opções de parcelamento/downsell do Catálogo abaixo — nunca dê desconto seco.
-- SINAIS DE COMPRA: Detecte sinais claros de fechamento (perguntou sobre Pix, parcelamento, prazo, disponibilidade, comparou planos ou demonstrou urgência). Se detectar, marque "buying_signal.detected = true" e use Fechamento Alternativo ("A ou B", ex: "Prefere garantir pelo Pix ou parcelado no cartão?").
+=== REGRAS DE COPY DE ALTA CONVERSÃO NO WHATSAPP ===
+- A "suggested_speech" deve ter NO MÁXIMO 2 a 3 linhas curtas, linguagem natural de WhatsApp, fazendo APENAS 1 pergunta por vez e sempre terminando com um gancho de resposta. Nunca escreva textões.
+- Se ${sellerFirstName} violou alguma proibição da etapa ou cometeu erro real (jogou preço sem valor, não investigou, deixou sem pergunta), dê um alerta direto e construtivo chamando pelo nome em "live_corrections". Se não houve erro, deixe [].
+- Detecte sinais claros de fechamento (Pix, parcelamento, prazo, urgência) e marque "buying_signal.detected = true".
 
 === DADOS DO ATENDIMENTO ===
-- Quem está atendendo: ${sellerFirstName} (ao escrever a fala para o cliente, apresente-se como "${sellerSelfIntro}")
-- Nome do Cliente no Sistema: ${contactHasRealName ? safeContactGreetingName : `DESCONHECIDO (salvo apenas como "${contact.name || "vazio"}" — NUNCA use isso como nome na fala!)`}
-- Telefone: ${contact.phone || "Não informado"}
-- Origem Atual no Sistema: ${contact.source || "NÃO PREENCHIDA (Vazia)"} ${contact.source_details ? `(${contact.source_details})` : ""}
-- Unidade Atual: ${contact.units?.name || "NÃO VINCULADA (Vazia)"}
-- Oportunidade Aberta no CRM: ${openOpp ? `Sim: "${openOpp.title}" - R$ ${openOpp.value || 0} na etapa "${(openOpp as any).pipeline_stages?.name || ""}"` : "NÃO POSSUI OPORTUNIDADE ABERTA NO CRM"}
+- Atendente: ${sellerFirstName} (apresentar-se como "${sellerSelfIntro}")
+- Cliente: ${contactHasRealName ? safeContactGreetingName : `DESCONHECIDO ("${contact.name || "vazio"}" — NUNCA use como nome!)`}
+- Origem: ${contact.source || "Vazia"} ${contact.source_details ? `(${contact.source_details})` : ""} | Unidade: ${contact.units?.name || "Vazia"}
+- Oportunidade CRM: ${openOpp ? `Sim: "${openOpp.title}" - R$ ${openOpp.value || 0} (${(openOpp as any).pipeline_stages?.name || ""})` : "Nenhuma aberta"}
+- Unidades disponíveis: ${companyUnits.map((u) => `[${u.id}] ${u.name}`).join(", ") || "Nenhuma"}
+- Etapas CRM: ${pipelineStages.map((s) => `[${s.id}] ${s.name}`).join(", ") || "Nenhuma"}
 
-=== UNIDADES DISPONÍVEIS DA EMPRESA ===
-${companyUnits.map((u) => `- [ID: ${u.id}] ${u.name}`).join("\n") || "Nenhuma unidade cadastrada"}
-
-=== ETAPAS DISPONÍVEIS DO PIPELINE CRM ===
-${pipelineStages.map((s) => `- [ID: ${s.id}] ${s.name}`).join("\n") || "Nenhuma etapa cadastrada"}
-
-${catalogSummary ? `=== CATÁLOGO OFICIAL DE SERVIÇOS, PACOTES E PREÇOS ===\nUse EXATAMENTE estes nomes e valores oficiais (nunca invente preços):\n${catalogSummary}\n` : ""}
-
-${showFullPricing && salesStrategy ? `=== ESTRATÉGIA COMERCIAL (UPSELL / DOWNSELL / ANCORAGEM) ===\n${JSON.stringify(salesStrategy)}\n` : ""}
-
-${prevMemory ? `=== MEMÓRIA DE FATOS ANTERIORES DA CONVERSA ===\n${JSON.stringify(prevMemory, null, 2)}\n` : ""}
-
-${companyKnowledgeSummary ? `=== BASE OFICIAL ÚNICA DA EMPRESA & CAMPANHAS VIGENTES ===\n${companyKnowledgeSummary}\n` : ""}
-
-${playbookSummary ? `=== PLAYBOOK OFICIAL & REGRAS COMERCIAIS DA EMPRESA ===\n${playbookSummary}\n` : ""}
-
-${customPrompt ? `=== DIRETRIZES PERSONALIZADAS DA EMPRESA ===\n${customPrompt}\n` : ""}
+${catalogSummary ? `=== CATÁLOGO OFICIAL (USE EXATAMENTE ESTES VALORES) ===\n${catalogSummary}\n` : ""}
+${formattedStrategy ? `=== ESTRATÉGIA COMERCIAL ATIVA ===\n${formattedStrategy}\n` : ""}
+${prevMemory ? `=== MEMÓRIA DE FATOS ANTERIORES ===\n${JSON.stringify(prevMemory)}\n` : ""}
+${companyKnowledgeSummary ? `=== BASE OFICIAL DA EMPRESA ===\n${companyKnowledgeSummary}\n` : ""}
+${playbookSummary ? `=== PLAYBOOK OFICIAL ===\n${playbookSummary}\n` : ""}
+${customPrompt ? `=== DIRETRIZES PERSONALIZADAS ===\n${customPrompt.slice(0, 900)}\n` : ""}
 
 === FORMATO OBRIGATÓRIO DE RESPOSTA ===
-Você deve responder ESTRITAMENTE em formato JSON VÁLIDO (sem qualquer texto, introdução ou explicação antes ou depois do bloco JSON).
-Mantenha EXATAMENTE as mesmas etapas e títulos em "funnel_steps" definidos abaixo, apenas preenchendo o "status" ("completed", "in_progress" ou "pending") e uma "description" curta sobre o momento atual daquela etapa.
-O JSON deve ter EXATAMENTE a seguinte estrutura:
+Responda ESTRITAMENTE em JSON VÁLIDO (sem texto antes ou depois).
+Mantenha EXATAMENTE os mesmos IDs e títulos em "funnel_steps" e "current_stage_checklist":
 {
-  "score": number, // Nota geral de 0.0 a 10.0 do atendimento
-  "score_breakdown": {
-    "empatia": number, // 0 a 10
-    "investigacao": number, // 0 a 10
-    "playbook": number, // 0 a 10 (se seguiu as regras e diferenciais da empresa)
-    "conducao": number // 0 a 10 (condução ativa do fechamento da venda)
-  },
-  "buying_signal": {
-    "detected": boolean, // true APENAS se o cliente deu sinal claro de intenção de compra/fechamento agora
-    "label": "Frase curtíssima do sinal (ex: 'Perguntou sobre parcelamento', 'Pediu link/Pix') ou null"
-  },
+  "score": number,
+  "score_breakdown": { "empatia": number, "investigacao": number, "playbook": number, "conducao": number },
+  "buying_signal": { "detected": boolean, "label": "Frase curta ou null" },
   "funnel_steps": ${funnelStepsTemplate},
+  "current_stage_checklist": ${activeChecklistTemplate},
   "tactical_suggestion": {
-    "objective": "Comando direto chamando pelo nome, ex: '${sellerFirstName}, pergunte qual oferta ela viu e o que deseja resolver antes de falar preço.'",
-    "strategy": "Técnica comercial curta (ex: Pergunta aberta + ancoragem)",
-    "suggested_speech": "Texto pronto, natural e humanizado em primeira pessoa para ${sellerFirstName} enviar agora ao cliente no WhatsApp."
+    "objective": "Comando direto chamando pelo nome, ex: '${sellerFirstName}, faça a pergunta de descoberta antes de falar preço.'",
+    "strategy": "Técnica comercial aplicada agora (ex: ${dynamicStage.activeStep.sales_technique || "SPIN Selling + Micro-compromisso"})",
+    "suggested_speech": "Mensagem pronta e natural (2-3 linhas, 1 pergunta) para ${sellerFirstName} enviar agora."
   },
-  "live_corrections": [
-    {
-      "severity": "warning" | "tip" | "danger",
-      "message": "Correção direta chamando pelo nome, ex: '${sellerFirstName}, evite mandar o valor seco — conecte antes aos benefícios!'"
-    }
-  ],
+  "live_corrections": [{ "severity": "warning" | "tip" | "danger", "message": "Correção direta chamando pelo nome" }],
   "system_actions": [
-    // Checklist de ações com 1 clique (use verbos no imperativo curtos):
-    // Se o contato está SEM NOME REAL e o cliente JÁ disse o nome nas mensagens:
-    // { "type": "set_name", "label": "Salvar nome: Maria Silva", "payload": { "name": "Maria Silva" } }
-    // Se o contato ainda não tiver origem e foi identificada origem por anúncio ou mensagem:
-    // { "type": "set_source", "label": "Definir origem: Meta Ads Promoção", "payload": { "source": "Meta Ads", "source_details": "Promoção" } }
-    // Se o contato ainda não tiver unidade e citou bairro ou preferência:
-    // { "type": "set_unit", "label": "Vincular unidade: [Nome]", "payload": { "unit_id": "[UUID exato das unidades acima]" } }
-    // Se o contato demonstrou interesse em comprar e não tem oportunidade aberta:
-    // { "type": "create_opportunity", "label": "Criar oportunidade: [Produto/Oferta]", "payload": { "title": "[Nome]", "value": 0, "stage_id": "[UUID etapa]" } }
-    // Se o cliente pediu retorno futuro:
-    // { "type": "create_task", "label": "Agendar follow-up", "payload": { "title": "Acompanhar cliente", "due_date": "ISO string" } }
+    // Ações de CRM com 1 clique quando aplicável:
+    // set_name: { "type": "set_name", "label": "Salvar nome: ...", "payload": { "name": "..." } }
+    // set_source: { "type": "set_source", "label": "Definir origem: ...", "payload": { "source": "...", "source_details": "..." } }
+    // set_unit: { "type": "set_unit", "label": "Vincular unidade: ...", "payload": { "unit_id": "UUID" } }
+    // create_opportunity: { "type": "create_opportunity", "label": "Criar oportunidade: ...", "payload": { "title": "...", "value": 0, "stage_id": "UUID" } }
+    // create_task: { "type": "create_task", "label": "Agendar follow-up", "payload": { "title": "...", "due_date": "ISO" } }
   ],
   "facts_memory": {
-    "conversation_summary": "Resumo progressivo ultra-curto (2 frases) de tudo que já aconteceu na conversa até aqui, acumulando fatos anteriores + mensagens novas.",
-    "procedures_interested": ["Produtos, serviços ou ofertas de interesse mencionados"],
-    "client_pain_points": ["Necessidades, dores ou desejos mencionados"],
+    "conversation_summary": "Resumo progressivo ultra-curto (2 frases).",
+    "procedures_interested": ["..."],
+    "client_pain_points": ["..."],
     "budget_or_price_mentioned": "Valores ou 'Não mencionado'",
     "preferred_days_or_unit": "Preferências citadas",
-    "current_objection": "Objeção atual do cliente ou null"
+    "current_objection": "Objeção atual ou null"
   }
 }`;
 
     let rawOutput = "";
+    let usedModel = "";
+    let promptTokens: number | undefined;
+    let completionTokens: number | undefined;
     const customModel = aiSettings.sales_coach_model;
 
     try {
@@ -4224,6 +4283,7 @@ O JSON deve ter EXATAMENTE a seguinte estrutura:
             openaiModel = customModel.replace("openai/", "");
           }
         }
+        usedModel = openaiModel;
         const response = await fetch("https://api.openai.com/v1/chat/completions", {
           method: "POST",
           headers: {
@@ -4233,6 +4293,7 @@ O JSON deve ter EXATAMENTE a seguinte estrutura:
           body: JSON.stringify({
             model: openaiModel,
             temperature: 0.3,
+            max_tokens: 1600,
             response_format: { type: "json_object" },
             messages: [
               { role: "system", content: systemPrompt },
@@ -4249,6 +4310,8 @@ O JSON deve ter EXATAMENTE a seguinte estrutura:
         }
         const json = await response.json();
         rawOutput = json.choices[0].message.content;
+        promptTokens = json.usage?.prompt_tokens;
+        completionTokens = json.usage?.completion_tokens;
       } else if (provider === "groq") {
         const groqModel =
           customModel &&
@@ -4257,6 +4320,7 @@ O JSON deve ter EXATAMENTE a seguinte estrutura:
           !customModel.startsWith("google/")
             ? customModel
             : "llama-3.3-70b-versatile";
+        usedModel = groqModel;
         const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
           method: "POST",
           headers: {
@@ -4266,6 +4330,7 @@ O JSON deve ter EXATAMENTE a seguinte estrutura:
           body: JSON.stringify({
             model: groqModel,
             temperature: 0.3,
+            max_tokens: 1600,
             response_format: { type: "json_object" },
             messages: [
               { role: "system", content: systemPrompt },
@@ -4282,8 +4347,11 @@ O JSON deve ter EXATAMENTE a seguinte estrutura:
         }
         const json = await response.json();
         rawOutput = json.choices[0].message.content;
+        promptTokens = json.usage?.prompt_tokens;
+        completionTokens = json.usage?.completion_tokens;
       } else if (provider === "openrouter") {
         const model = customModel || aiSettings.active_chatbot_model || "openai/gpt-4o-mini";
+        usedModel = model;
         let response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
           method: "POST",
           headers: {
@@ -4293,6 +4361,7 @@ O JSON deve ter EXATAMENTE a seguinte estrutura:
           body: JSON.stringify({
             model: model,
             temperature: 0.3,
+            max_tokens: 1600,
             response_format: { type: "json_object" },
             messages: [
               { role: "system", content: systemPrompt },
@@ -4315,6 +4384,7 @@ O JSON deve ter EXATAMENTE a seguinte estrutura:
             body: JSON.stringify({
               model: model,
               temperature: 0.3,
+              max_tokens: 1600,
               messages: [
                 { role: "system", content: systemPrompt },
                 {
@@ -4332,6 +4402,8 @@ O JSON deve ter EXATAMENTE a seguinte estrutura:
         }
         const json = await response.json();
         rawOutput = json.choices[0].message.content;
+        promptTokens = json.usage?.prompt_tokens;
+        completionTokens = json.usage?.completion_tokens;
       } else {
         throw new Error(`Provedor de IA não suportado pelo Live Sales Coach: ${provider}`);
       }
@@ -4388,6 +4460,47 @@ O JSON deve ter EXATAMENTE a seguinte estrutura:
         structuredData.awaiting_first_reply = false;
       }
 
+      // Enriquecer dados da etapa ativa (técnica, proibições, checklist e telemetria)
+      const resolvedActiveStepIdx = (() => {
+        const steps = structuredData.funnel_steps || [];
+        const inProg = steps.findIndex((s) => s.status === "in_progress");
+        if (inProg !== -1) return inProg;
+        const firstPending = steps.findIndex((s) => s.status === "pending");
+        if (firstPending !== -1) return firstPending;
+        return Math.max(0, steps.length - 1);
+      })();
+      const resolvedActiveConfig =
+        configuredFunnelSteps[resolvedActiveStepIdx] || dynamicStage.activeStep;
+
+      structuredData.current_step_id = resolvedActiveConfig.id;
+      structuredData.current_stage_technique =
+        resolvedActiveConfig.sales_technique || structuredData.tactical_suggestion?.strategy || "";
+      structuredData.current_stage_forbidden = resolvedActiveConfig.forbidden_actions || [];
+      structuredData.fast_track_active = Boolean(
+        fastTrackDetected || currentSalesState.fast_track || structuredData.buying_signal?.detected,
+      );
+      structuredData.token_usage = {
+        prompt_tokens: promptTokens,
+        completion_tokens: completionTokens,
+        model: usedModel,
+      };
+
+      // Se a IA retornou checklist da etapa, normaliza; senão preenche com os itens da etapa ativa
+      const rawChecklist = Array.isArray(structuredData.current_stage_checklist)
+        ? structuredData.current_stage_checklist
+        : [];
+      const expectedChecklist = resolvedActiveConfig.checklist || [];
+      if (expectedChecklist.length > 0) {
+        const aiDoneMap = new Map(rawChecklist.map((c) => [c.id, Boolean(c.done)]));
+        const prevDoneSet = new Set(currentSalesState.completed_checklist_ids || []);
+        structuredData.current_stage_checklist = expectedChecklist.map((item) => ({
+          id: item.id,
+          label: item.label,
+          required: item.required !== false,
+          done: Boolean(aiDoneMap.get(item.id) || prevDoneSet.has(item.id)),
+        }));
+      }
+
       // Garante que pendências reais de cadastro (nome, origem, unidade) sempre apareçam no checklist
       structuredData.system_actions = syncChecklistWithDbState({
         actions: structuredData.system_actions || [],
@@ -4397,12 +4510,37 @@ O JSON deve ter EXATAMENTE a seguinte estrutura:
         hasMultipleUnits: companyUnits.length > 1,
         hasOpenOpp: !!openOpp,
       });
+
+      // Persistir estado compartilhado em conversations.sales_state (sincronizado com IA de Vendas!)
+      const nextSalesState: ConversationSalesState = {
+        current_step_id: resolvedActiveConfig.id,
+        completed_step_ids: (structuredData.funnel_steps || [])
+          .filter((s) => s.status === "completed")
+          .map((s) => s.id),
+        completed_checklist_ids: Array.from(
+          new Set([
+            ...(currentSalesState.completed_checklist_ids || []),
+            ...rawChecklist.filter((c) => c && c.done && typeof c.id === "string").map((c) => c.id),
+            ...(structuredData.current_stage_checklist || [])
+              .filter((c) => c.done)
+              .map((c) => c.id),
+          ]),
+        ),
+        fast_track: structuredData.fast_track_active,
+        updated_at: new Date().toISOString(),
+        updated_by: "live_coach",
+      };
+
+      await supabaseAdmin
+        .from("conversations")
+        .update({ sales_state: nextSalesState as any })
+        .eq("id", data.conversationId);
     } catch (err: any) {
       console.error("[liveSalesCoachAction] Failed to parse JSON:", rawOutput);
       throw new Error("A IA gerou uma resposta em formato inválido. Tente novamente.");
     }
 
-    // 9. Salvar no banco de dados na tabela sales_coach_analyses
+    // 9. Salvar no banco de dados na tabela sales_coach_analyses (com telemetria de tokens)
     const summaryMarkdown = `## Live Sales Coach Score: ${structuredData.score}/10\n\n**Próximo Passo:** ${structuredData.tactical_suggestion?.objective || ""}\n**Sugestão:** "${structuredData.tactical_suggestion?.suggested_speech || ""}"`;
 
     await supabaseAdmin.from("sales_coach_analyses").insert({
@@ -4411,6 +4549,9 @@ O JSON deve ter EXATAMENTE a seguinte estrutura:
       analysis_markdown: summaryMarkdown,
       structured_data: structuredData as any,
       last_message_id: latestMessageId,
+      prompt_tokens: promptTokens ?? null,
+      completion_tokens: completionTokens ?? null,
+      model_used: usedModel || null,
       created_by: userId,
     });
 

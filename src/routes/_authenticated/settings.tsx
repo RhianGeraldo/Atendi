@@ -44,6 +44,8 @@ import {
   Compass,
   PhoneCall,
   ShoppingBag,
+  ChevronDown,
+  ChevronUp,
 } from "lucide-react";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Separator } from "@/components/ui/separator";
@@ -115,34 +117,12 @@ import { SlaSettingsTab } from "@/components/settings/sla-settings";
 import { ContactSourcesTab } from "@/components/settings/contact-sources-tab";
 import { ProtectedMenuRoute } from "@/components/auth/protected-menu-route";
 import { origemPublica } from "@/lib/endereco-publico";
-
-const DEFAULT_SALES_FUNNEL_STEPS = [
-  {
-    id: "step_1",
-    title: "Abordagem & Conexão",
-    description: "Acolha o lead, identifique origem/interesse e abra o diálogo.",
-  },
-  {
-    id: "step_2",
-    title: "Descoberta & Qualificação",
-    description: "Entenda a necessidade, urgência, contexto e perfil do cliente.",
-  },
-  {
-    id: "step_3",
-    title: "Apresentação de Valor",
-    description: "Conecte a oferta e diferenciais do Playbook à necessidade do cliente.",
-  },
-  {
-    id: "step_4",
-    title: "Proposta & Objeções",
-    description: "Ancore valor, apresente condições comerciais e contorne objeções.",
-  },
-  {
-    id: "step_5",
-    title: "Fechamento da Venda",
-    description: "Conduza para decisão final, envio do link/pagamento ou confirmação do pedido.",
-  },
-];
+import {
+  DEFAULT_SALES_FUNNEL_STEPS,
+  normalizeSalesFunnelSteps,
+  type SalesFunnelStepConfig,
+  type SalesStrategyConfig,
+} from "@/lib/sales-methodology";
 
 export const Route = createFileRoute("/_authenticated/settings")({
   validateSearch: (search: Record<string, unknown>) => {
@@ -191,11 +171,16 @@ function SettingsPage() {
     sales_coach_evaluation_prompt: "",
     sales_coach_model: "",
     sales_coach_instances: [] as string[],
-    sales_coach_funnel_steps: DEFAULT_SALES_FUNNEL_STEPS as Array<{
-      id: string;
-      title: string;
-      description: string;
-    }>,
+    sales_coach_funnel_steps: DEFAULT_SALES_FUNNEL_STEPS as SalesFunnelStepConfig[],
+  });
+  const [expandedStepIdx, setExpandedStepIdx] = useState<number | null>(0);
+  const [salesStrategy, setSalesStrategy] = useState<SalesStrategyConfig>({
+    campaign_active_name: "",
+    campaign_bonus_headline: "",
+    default_recurrent_installments: 12,
+    allow_cross_sell_discount: 50,
+    allow_downsell_automatically: true,
+    consultative_pitch_guidelines: "",
   });
   const [newModelInput, setNewModelInput] = useState("");
 
@@ -325,10 +310,12 @@ function SettingsPage() {
       setCompanyBusinessHours(company.business_hours || "");
       setCompanyMetaToken(company.meta_system_user_token || "");
 
-      const vars = company.custom_variables as Record<string, string>;
+      const vars = company.custom_variables as Record<string, unknown>;
       if (vars && typeof vars === "object") {
         setCompanyCustomVars(
-          Object.entries(vars).map(([k, v]) => ({ key: k, value: v as string })),
+          Object.entries(vars)
+            .filter(([k, v]) => k !== "sales_strategy" && typeof v === "string")
+            .map(([k, v]) => ({ key: k, value: v as string })),
         );
       } else {
         setCompanyCustomVars([]);
@@ -356,11 +343,25 @@ function SettingsPage() {
           sales_coach_evaluation_prompt: company.ai_settings.sales_coach_evaluation_prompt || "",
           sales_coach_model: company.ai_settings.sales_coach_model || "",
           sales_coach_instances: company.ai_settings.sales_coach_instances || [],
-          sales_coach_funnel_steps:
-            Array.isArray(company.ai_settings.sales_coach_funnel_steps) &&
-            company.ai_settings.sales_coach_funnel_steps.length >= 2
-              ? company.ai_settings.sales_coach_funnel_steps
-              : DEFAULT_SALES_FUNNEL_STEPS,
+          sales_coach_funnel_steps: normalizeSalesFunnelSteps(
+            company.ai_settings.sales_coach_funnel_steps,
+          ),
+        });
+      }
+
+      const loadedStrategy = (company.custom_variables as any)?.sales_strategy;
+      if (loadedStrategy && typeof loadedStrategy === "object") {
+        setSalesStrategy({
+          campaign_active_name: loadedStrategy.campaign_active_name || "",
+          campaign_bonus_headline: loadedStrategy.campaign_bonus_headline || "",
+          default_recurrent_installments:
+            Number(loadedStrategy.default_recurrent_installments) || 12,
+          allow_cross_sell_discount:
+            typeof loadedStrategy.allow_cross_sell_discount === "number"
+              ? loadedStrategy.allow_cross_sell_discount
+              : 50,
+          allow_downsell_automatically: loadedStrategy.allow_downsell_automatically !== false,
+          consultative_pitch_guidelines: loadedStrategy.consultative_pitch_guidelines || "",
         });
       }
     }
@@ -434,16 +435,48 @@ function SettingsPage() {
   const saveAiConfig = useMutation({
     mutationFn: async () => {
       if (!activeCompanyId) throw new Error("Sem empresa vinculada");
+      const currentCustom =
+        company?.custom_variables && typeof company.custom_variables === "object"
+          ? company.custom_variables
+          : {};
+
+      const hasStrategyData = Boolean(
+        salesStrategy.campaign_active_name?.trim() ||
+        salesStrategy.campaign_bonus_headline?.trim() ||
+        salesStrategy.consultative_pitch_guidelines?.trim() ||
+        (currentCustom as any)?.sales_strategy,
+      );
+
+      const updatePayload: Record<string, any> = {
+        ai_settings: aiSettings,
+      };
+
+      if (hasStrategyData) {
+        updatePayload.custom_variables = {
+          ...currentCustom,
+          sales_strategy: {
+            ...((currentCustom as any)?.sales_strategy || {}),
+            campaign_active_name: salesStrategy.campaign_active_name?.trim() || "",
+            campaign_bonus_headline: salesStrategy.campaign_bonus_headline?.trim() || "",
+            default_recurrent_installments:
+              Number(salesStrategy.default_recurrent_installments) || 12,
+            allow_cross_sell_discount: Number(salesStrategy.allow_cross_sell_discount) || 0,
+            allow_downsell_automatically: Boolean(salesStrategy.allow_downsell_automatically),
+            consultative_pitch_guidelines:
+              salesStrategy.consultative_pitch_guidelines?.trim() || "",
+            updated_at: new Date().toISOString(),
+          },
+        };
+      }
+
       const { error } = await supabase
         .from("companies")
-        .update({
-          ai_settings: aiSettings,
-        })
+        .update(updatePayload)
         .eq("id", activeCompanyId);
       if (error) throw error;
     },
     onSuccess: () => {
-      toast.success("Configurações de IA salvas!");
+      toast.success("Configurações de IA e Processo de Vendas salvas!");
       qc.invalidateQueries({ queryKey: ["company", activeCompanyId] });
     },
     onError: (e) => toast.error("Erro ao salvar", { description: (e as Error).message }),
@@ -2086,19 +2119,20 @@ function SettingsPage() {
 
                     <Separator />
 
-                    {/* Etapas do Processo de Vendas (Live Sales Coach) */}
+                    {/* Etapas do Processo de Vendas (Fonte Única: Live Sales Coach + Agentes de IA de Vendas) */}
                     <div className="space-y-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
                           <div className="flex items-center gap-2">
                             <Sparkles className="h-4 w-4 text-amber-500" />
                             <label className="font-semibold text-sm">
-                              Etapas do Processo de Vendas (Trilha do Live Sales)
+                              Processo de Vendas Passo a Passo (IA de Vendas + Live Sales Coach)
                             </label>
                           </div>
                           <p className="text-xs text-muted-foreground mt-0.5">
-                            Define as fases que aparecem na trilha ao vivo do atendimento (ex:
-                            Abordagem → Descoberta → Valor → Proposta → Fechamento).
+                            Fonte única de técnicas e etapas: cada etapa envia um prompt cirúrgico
+                            (sem mandar o funil inteiro) tanto para a IA que atende sozinha quanto
+                            para o Coach que guia a vendedora ao vivo.
                           </p>
                         </div>
 
@@ -2124,19 +2158,32 @@ function SettingsPage() {
                             size="sm"
                             disabled={aiSettings.sales_coach_funnel_steps.length >= 7}
                             className="h-7 text-xs gap-1 cursor-pointer"
-                            onClick={() =>
+                            onClick={() => {
+                              const newIdx = aiSettings.sales_coach_funnel_steps.length;
                               setAiSettings({
                                 ...aiSettings,
                                 sales_coach_funnel_steps: [
                                   ...aiSettings.sales_coach_funnel_steps,
                                   {
                                     id: `step_${Date.now()}`,
-                                    title: `Etapa ${aiSettings.sales_coach_funnel_steps.length + 1}`,
+                                    title: `Etapa ${newIdx + 1}`,
                                     description: "",
+                                    sales_technique: "",
+                                    stage_prompt: "",
+                                    checklist: [],
+                                    forbidden_actions: [],
+                                    advance_criteria: "",
+                                    example_scripts: [],
+                                    context_modules: {
+                                      inject_catalog: newIdx >= 3,
+                                      inject_strategy: newIdx >= 3,
+                                      inject_playbook: newIdx >= 1,
+                                    },
                                   },
                                 ],
-                              })
-                            }
+                              });
+                              setExpandedStepIdx(newIdx);
+                            }}
                           >
                             <Plus className="h-3 w-3" />
                             Adicionar etapa
@@ -2144,53 +2191,432 @@ function SettingsPage() {
                         </div>
                       </div>
 
-                      <div className="space-y-2">
-                        {aiSettings.sales_coach_funnel_steps.map((step, idx) => (
-                          <div
-                            key={step.id || idx}
-                            className="flex flex-col sm:flex-row items-start sm:items-center gap-2 p-2.5 rounded-xl border border-border/70 bg-muted/20"
-                          >
-                            <span className="h-6 w-6 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400 font-bold text-xs flex items-center justify-center shrink-0">
-                              {idx + 1}
-                            </span>
-                            <Input
-                              value={step.title}
-                              placeholder="Nome da etapa (ex: Fechamento da Venda)"
-                              className="h-8 text-xs sm:w-56 shrink-0"
-                              onChange={(e) => {
-                                const updated = [...aiSettings.sales_coach_funnel_steps];
-                                updated[idx] = { ...updated[idx], title: e.target.value };
-                                setAiSettings({ ...aiSettings, sales_coach_funnel_steps: updated });
-                              }}
-                            />
-                            <Input
-                              value={step.description}
-                              placeholder="O que o vendedor deve fazer nesta fase..."
-                              className="h-8 text-xs flex-1"
-                              onChange={(e) => {
-                                const updated = [...aiSettings.sales_coach_funnel_steps];
-                                updated[idx] = { ...updated[idx], description: e.target.value };
-                                setAiSettings({ ...aiSettings, sales_coach_funnel_steps: updated });
-                              }}
-                            />
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon"
-                              disabled={aiSettings.sales_coach_funnel_steps.length <= 2}
-                              title="Remover etapa"
-                              className="h-7 w-7 text-muted-foreground hover:text-destructive shrink-0 cursor-pointer"
-                              onClick={() => {
-                                const updated = aiSettings.sales_coach_funnel_steps.filter(
-                                  (_, i) => i !== idx,
-                                );
-                                setAiSettings({ ...aiSettings, sales_coach_funnel_steps: updated });
-                              }}
+                      <div className="space-y-2.5">
+                        {aiSettings.sales_coach_funnel_steps.map((step, idx) => {
+                          const isExpanded = expandedStepIdx === idx;
+                          const updateStep = (patch: Partial<SalesFunnelStepConfig>) => {
+                            const updated = [...aiSettings.sales_coach_funnel_steps];
+                            updated[idx] = { ...updated[idx], ...patch };
+                            setAiSettings({ ...aiSettings, sales_coach_funnel_steps: updated });
+                          };
+                          const modules = step.context_modules || {
+                            inject_catalog: idx >= 3,
+                            inject_strategy: idx >= 3,
+                            inject_playbook: idx >= 1,
+                          };
+
+                          return (
+                            <div
+                              key={step.id || idx}
+                              className="rounded-xl border border-border/70 bg-muted/20 overflow-hidden"
                             >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </Button>
+                              {/* Cabeçalho compacto da etapa */}
+                              <div className="flex flex-col sm:flex-row items-start sm:items-center gap-2 p-2.5">
+                                <span className="h-6 w-6 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400 font-bold text-xs flex items-center justify-center shrink-0">
+                                  {idx + 1}
+                                </span>
+                                <Input
+                                  value={step.title}
+                                  placeholder="Nome da etapa (ex: Abordagem & Conexão)"
+                                  className="h-8 text-xs sm:w-52 shrink-0 font-medium"
+                                  onChange={(e) => updateStep({ title: e.target.value })}
+                                />
+                                <Input
+                                  value={step.description}
+                                  placeholder="Resumo curto da fase..."
+                                  className="h-8 text-xs flex-1"
+                                  onChange={(e) => updateStep({ description: e.target.value })}
+                                />
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    className="h-7 px-2 text-[11px] gap-1 cursor-pointer"
+                                    onClick={() => setExpandedStepIdx(isExpanded ? null : idx)}
+                                  >
+                                    {isExpanded ? (
+                                      <>
+                                        Recolher <ChevronUp className="h-3 w-3" />
+                                      </>
+                                    ) : (
+                                      <>
+                                        Passo a passo <ChevronDown className="h-3 w-3" />
+                                      </>
+                                    )}
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="icon"
+                                    disabled={aiSettings.sales_coach_funnel_steps.length <= 2}
+                                    title="Remover etapa"
+                                    className="h-7 w-7 text-muted-foreground hover:text-destructive shrink-0 cursor-pointer"
+                                    onClick={() => {
+                                      const updated = aiSettings.sales_coach_funnel_steps.filter(
+                                        (_, i) => i !== idx,
+                                      );
+                                      setAiSettings({
+                                        ...aiSettings,
+                                        sales_coach_funnel_steps: updated,
+                                      });
+                                      if (expandedStepIdx === idx) setExpandedStepIdx(null);
+                                    }}
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </Button>
+                                </div>
+                              </div>
+
+                              {/* Corpo detalhado da etapa (Prompt dinâmico + Técnica + Checklist + Proibições) */}
+                              {isExpanded && (
+                                <div className="px-3 pb-3 pt-2 border-t border-border/60 bg-background/60 space-y-3">
+                                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                    <div className="space-y-1">
+                                      <label className="text-[11px] font-semibold text-foreground">
+                                        Técnica de Vendas desta Etapa
+                                      </label>
+                                      <Input
+                                        value={step.sales_technique || ""}
+                                        placeholder="Ex: SPIN Selling, Rapport, Ancoragem + Método AIP..."
+                                        className="h-8 text-xs"
+                                        onChange={(e) =>
+                                          updateStep({ sales_technique: e.target.value })
+                                        }
+                                      />
+                                    </div>
+                                    <div className="space-y-1">
+                                      <label className="text-[11px] font-semibold text-foreground">
+                                        Critério para Avançar de Etapa
+                                      </label>
+                                      <Input
+                                        value={step.advance_criteria || ""}
+                                        placeholder="Ex: Avance quando souber nome, dor e serviço de interesse."
+                                        className="h-8 text-xs"
+                                        onChange={(e) =>
+                                          updateStep({ advance_criteria: e.target.value })
+                                        }
+                                      />
+                                    </div>
+                                  </div>
+
+                                  <div className="space-y-1">
+                                    <label className="text-[11px] font-semibold text-foreground">
+                                      Prompt Específico desta Etapa (enviado SOMENTE quando o lead
+                                      estiver aqui)
+                                    </label>
+                                    <Textarea
+                                      value={step.stage_prompt || ""}
+                                      placeholder="Descreva exatamente como a IA (ou a vendedora) deve conduzir o cliente nesta etapa para levá-lo ao próximo passo..."
+                                      className="min-h-[75px] text-xs"
+                                      onChange={(e) => updateStep({ stage_prompt: e.target.value })}
+                                    />
+                                  </div>
+
+                                  {/* Micro-passos (Checklist guiado) */}
+                                  <div className="space-y-1.5">
+                                    <div className="flex items-center justify-between">
+                                      <label className="text-[11px] font-semibold text-foreground">
+                                        Checklist Passo a Passo desta Etapa (micro-passos)
+                                      </label>
+                                      <Button
+                                        type="button"
+                                        variant="ghost"
+                                        size="sm"
+                                        className="h-6 px-2 text-[11px] gap-1 cursor-pointer"
+                                        onClick={() => {
+                                          const currentList = step.checklist || [];
+                                          updateStep({
+                                            checklist: [
+                                              ...currentList,
+                                              {
+                                                id: `${step.id}_item_${Date.now()}`,
+                                                label: "",
+                                                required: true,
+                                              },
+                                            ],
+                                          });
+                                        }}
+                                      >
+                                        <Plus className="h-3 w-3" />
+                                        Adicionar passo
+                                      </Button>
+                                    </div>
+                                    {(step.checklist || []).length === 0 ? (
+                                      <p className="text-[11px] text-muted-foreground italic">
+                                        Nenhum micro-passo cadastrado nesta etapa.
+                                      </p>
+                                    ) : (
+                                      <div className="space-y-1.5">
+                                        {(step.checklist || []).map((item, cIdx) => (
+                                          <div
+                                            key={item.id || cIdx}
+                                            className="flex items-center gap-2"
+                                          >
+                                            <span className="text-[10px] font-bold text-muted-foreground w-4 text-center">
+                                              {cIdx + 1}.
+                                            </span>
+                                            <Input
+                                              value={item.label}
+                                              placeholder="Ex: Descobrir qual área/serviço o cliente deseja"
+                                              className="h-7 text-xs flex-1"
+                                              onChange={(e) => {
+                                                const next = [...(step.checklist || [])];
+                                                next[cIdx] = {
+                                                  ...next[cIdx],
+                                                  label: e.target.value,
+                                                };
+                                                updateStep({ checklist: next });
+                                              }}
+                                            />
+                                            <label className="flex items-center gap-1 text-[10px] text-muted-foreground cursor-pointer shrink-0">
+                                              <input
+                                                type="checkbox"
+                                                checked={item.required !== false}
+                                                onChange={(e) => {
+                                                  const next = [...(step.checklist || [])];
+                                                  next[cIdx] = {
+                                                    ...next[cIdx],
+                                                    required: e.target.checked,
+                                                  };
+                                                  updateStep({ checklist: next });
+                                                }}
+                                              />
+                                              Obrigatório
+                                            </label>
+                                            <Button
+                                              type="button"
+                                              variant="ghost"
+                                              size="icon"
+                                              className="h-6 w-6 text-muted-foreground hover:text-destructive cursor-pointer"
+                                              onClick={() => {
+                                                const next = (step.checklist || []).filter(
+                                                  (_, i) => i !== cIdx,
+                                                );
+                                                updateStep({ checklist: next });
+                                              }}
+                                            >
+                                              <Trash2 className="h-3 w-3" />
+                                            </Button>
+                                          </div>
+                                        ))}
+                                      </div>
+                                    )}
+                                  </div>
+
+                                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                    <div className="space-y-1">
+                                      <label className="text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                                        O que NÃO fazer nesta etapa (1 por linha)
+                                      </label>
+                                      <Textarea
+                                        value={(step.forbidden_actions || []).join("\n")}
+                                        placeholder="Ex: Jogar preço sem gerar valor&#10;Fazer 2 perguntas na mesma mensagem"
+                                        className="min-h-[68px] text-xs"
+                                        onChange={(e) =>
+                                          updateStep({
+                                            forbidden_actions: e.target.value
+                                              .split("\n")
+                                              .map((l) => l.trim())
+                                              .filter(Boolean),
+                                          })
+                                        }
+                                      />
+                                    </div>
+                                    <div className="space-y-1">
+                                      <label className="text-[11px] font-semibold text-foreground">
+                                        Exemplos de Fala / Scripts-modelo (1 por linha)
+                                      </label>
+                                      <Textarea
+                                        value={(step.example_scripts || []).join("\n")}
+                                        placeholder="Ex: Oi [Cliente]! Pra eu te indicar certinho, qual região você quer fazer primeiro?"
+                                        className="min-h-[68px] text-xs"
+                                        onChange={(e) =>
+                                          updateStep({
+                                            example_scripts: e.target.value
+                                              .split("\n")
+                                              .map((l) => l.trim())
+                                              .filter(Boolean),
+                                          })
+                                        }
+                                      />
+                                    </div>
+                                  </div>
+
+                                  {/* Economia de tokens: quais módulos entram nesta etapa */}
+                                  <div className="flex flex-wrap items-center gap-4 pt-1 border-t border-border/50 text-[11px]">
+                                    <span className="font-semibold text-muted-foreground">
+                                      Contexto injetado nesta etapa (economia de tokens):
+                                    </span>
+                                    <label className="flex items-center gap-1.5 cursor-pointer">
+                                      <input
+                                        type="checkbox"
+                                        checked={modules.inject_playbook}
+                                        onChange={(e) =>
+                                          updateStep({
+                                            context_modules: {
+                                              ...modules,
+                                              inject_playbook: e.target.checked,
+                                            },
+                                          })
+                                        }
+                                      />
+                                      Playbook
+                                    </label>
+                                    <label className="flex items-center gap-1.5 cursor-pointer">
+                                      <input
+                                        type="checkbox"
+                                        checked={modules.inject_catalog}
+                                        onChange={(e) =>
+                                          updateStep({
+                                            context_modules: {
+                                              ...modules,
+                                              inject_catalog: e.target.checked,
+                                            },
+                                          })
+                                        }
+                                      />
+                                      Catálogo e Preços
+                                    </label>
+                                    <label className="flex items-center gap-1.5 cursor-pointer">
+                                      <input
+                                        type="checkbox"
+                                        checked={modules.inject_strategy}
+                                        onChange={(e) =>
+                                          updateStep({
+                                            context_modules: {
+                                              ...modules,
+                                              inject_strategy: e.target.checked,
+                                            },
+                                          })
+                                        }
+                                      />
+                                      Estratégia Comercial
+                                    </label>
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <Separator />
+
+                    {/* Estratégia Comercial Ativa (compartilhada entre IA de Vendas e Live Coach) */}
+                    <div className="space-y-3">
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <Zap className="h-4 w-4 text-emerald-500" />
+                          <label className="font-semibold text-sm">
+                            Estratégia Comercial Ativa (Proposta & Fechamento)
+                          </label>
+                        </div>
+                        <p className="text-xs text-muted-foreground mt-0.5">
+                          Injetada automaticamente apenas nas etapas de Proposta/Fechamento (ou
+                          Fast-Track), tanto para os Agentes de IA de Vendas quanto para o Live
+                          Sales Coach.
+                        </p>
+                      </div>
+
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        <div className="space-y-1">
+                          <label className="text-xs font-medium">Campanha Ativa</label>
+                          <Input
+                            value={salesStrategy.campaign_active_name || ""}
+                            placeholder="Ex: Semana Laser Friday 50% OFF"
+                            className="h-8 text-xs"
+                            onChange={(e) =>
+                              setSalesStrategy({
+                                ...salesStrategy,
+                                campaign_active_name: e.target.value,
+                              })
+                            }
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-xs font-medium">
+                            Brinde / Bônus de Fechamento
+                          </label>
+                          <Input
+                            value={salesStrategy.campaign_bonus_headline || ""}
+                            placeholder="Ex: Ganhe 10 sessões de Buço fechando hoje"
+                            className="h-8 text-xs"
+                            onChange={(e) =>
+                              setSalesStrategy({
+                                ...salesStrategy,
+                                campaign_bonus_headline: e.target.value,
+                              })
+                            }
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-xs font-medium">Parcelamento Padrão (vezes)</label>
+                          <Input
+                            type="number"
+                            min={1}
+                            max={24}
+                            value={salesStrategy.default_recurrent_installments ?? 12}
+                            className="h-8 text-xs"
+                            onChange={(e) =>
+                              setSalesStrategy({
+                                ...salesStrategy,
+                                default_recurrent_installments: Number(e.target.value) || 12,
+                              })
+                            }
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-xs font-medium">
+                            Desconto Cross-Sell Permitido (%)
+                          </label>
+                          <div className="flex items-center gap-3">
+                            <Input
+                              type="number"
+                              min={0}
+                              max={100}
+                              value={salesStrategy.allow_cross_sell_discount ?? 50}
+                              className="h-8 text-xs w-28"
+                              onChange={(e) =>
+                                setSalesStrategy({
+                                  ...salesStrategy,
+                                  allow_cross_sell_discount: Number(e.target.value) || 0,
+                                })
+                              }
+                            />
+                            <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={salesStrategy.allow_downsell_automatically !== false}
+                                onChange={(e) =>
+                                  setSalesStrategy({
+                                    ...salesStrategy,
+                                    allow_downsell_automatically: e.target.checked,
+                                  })
+                                }
+                              />
+                              Permitir downsell automático em objeção
+                            </label>
                           </div>
-                        ))}
+                        </div>
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="text-xs font-medium">
+                          Diretrizes de Venda Consultiva / Pitch
+                        </label>
+                        <Textarea
+                          value={salesStrategy.consultative_pitch_guidelines || ""}
+                          placeholder="Ex: Apresente sempre o combo intermediário primeiro; destaque o parcelamento sem comprometer o limite do cartão; mantenha mensagens curtas com 1 pergunta no final."
+                          className="min-h-[70px] text-xs"
+                          onChange={(e) =>
+                            setSalesStrategy({
+                              ...salesStrategy,
+                              consultative_pitch_guidelines: e.target.value,
+                            })
+                          }
+                        />
                       </div>
                     </div>
 

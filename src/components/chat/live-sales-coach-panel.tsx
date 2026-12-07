@@ -25,6 +25,9 @@ import {
   MessageSquareText,
   Flame,
   User,
+  ShieldAlert,
+  Zap,
+  Compass,
 } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
@@ -129,7 +132,10 @@ export function LiveSalesCoachPanel({
   const lastSeenConvIdRef = useRef<string>(conv.id);
   const lastSeenMessageAtRef = useRef<string | undefined>(conv.last_message_at);
 
-  // 1. Query para carregar a análise do Live Sales Coach (usa cache inteligente por last_message_id)
+  const isResolved = conv.status === "resolved";
+
+  // 1. Query para carregar a análise do Live Sales Coach (usa cache inteligente por last_message_id;
+  // não dispara automaticamente em conversas encerradas para economizar tokens)
   const {
     data: coachResult,
     isLoading,
@@ -145,8 +151,8 @@ export function LiveSalesCoachPanel({
       });
       return res;
     },
-    enabled: !!conv.id,
-    staleTime: 5 * 60 * 1000, // 5 min em cache local (só revalida antes se chegar nova mensagem)
+    enabled: !!conv.id && !isResolved,
+    staleTime: 5 * 60 * 1000, // 5 min em cache local (só revalida antes se chegar nova mensagem do cliente)
     refetchOnWindowFocus: false,
     retry: 1,
   });
@@ -184,7 +190,9 @@ export function LiveSalesCoachPanel({
     setSpeechInserted(false);
   }, [conv.id, resetRefresh]);
 
-  // Atualização automática AO VIVO quando chegar nova mensagem na conversa (debounce de 2.5s)
+  // Atualização automática AO VIVO apenas quando chegar nova mensagem do CLIENTE (debounce de 3s).
+  // Não re-dispara quando a própria vendedora envia mensagens picadas nem em conversas encerradas.
+  const lastMsgSender = conv.last_message?.[0]?.sender_type;
   useEffect(() => {
     if (lastSeenConvIdRef.current !== conv.id) {
       lastSeenConvIdRef.current = conv.id;
@@ -192,18 +200,22 @@ export function LiveSalesCoachPanel({
       return;
     }
 
-    if (!conv.last_message_at) return;
+    if (isResolved || !conv.last_message_at) return;
     if (lastSeenMessageAtRef.current === conv.last_message_at) return;
 
     lastSeenMessageAtRef.current = conv.last_message_at;
     setSpeechInserted(false);
 
+    if (lastMsgSender === "agent" || lastMsgSender === "system") {
+      return;
+    }
+
     const timer = setTimeout(() => {
       refetch();
-    }, 2500);
+    }, 3000);
 
     return () => clearTimeout(timer);
-  }, [conv.id, conv.last_message_at, refetch]);
+  }, [conv.id, conv.last_message_at, lastMsgSender, isResolved, refetch]);
 
   // 3. Mutation para executar ações do checklist no sistema com 1 clique
   const applyActionMutation = useMutation({
@@ -394,10 +406,12 @@ export function LiveSalesCoachPanel({
         </div>
         <div className="space-y-1">
           <p className="text-xs font-semibold text-foreground">
-            Pronto para guiar você, {sellerFirstName}!
+            {isResolved ? "Conversa encerrada" : `Pronto para guiar você, ${sellerFirstName}!`}
           </p>
-          <p className="text-[11px] text-muted-foreground max-w-[220px]">
-            Ative para receber o passo a passo e o checklist ao vivo até o fechamento.
+          <p className="text-[11px] text-muted-foreground max-w-[230px]">
+            {isResolved
+              ? "Para economizar tokens, o Coach não analisa conversas encerradas automaticamente."
+              : "Ative para receber o passo a passo e o checklist ao vivo até o fechamento."}
           </p>
         </div>
         <Button
@@ -407,7 +421,7 @@ export function LiveSalesCoachPanel({
           className="bg-amber-500 hover:bg-amber-600 text-amber-950 font-semibold gap-1.5 text-xs h-8 cursor-pointer"
         >
           <Sparkles className="h-3.5 w-3.5" />
-          Ativar Guia do Coach
+          {isResolved ? "Analisar mesmo assim" : "Ativar Guia do Coach"}
         </Button>
       </div>
     );
@@ -428,7 +442,7 @@ export function LiveSalesCoachPanel({
       : `${sellerFirstName}, envie a mensagem abaixo para avançar a venda.`;
 
   return (
-    <div className="flex h-full w-full min-w-0 flex-col bg-background/50 overflow-hidden">
+    <div className="flex h-full w-full min-w-0 flex-col bg-background/50 overflow-y-auto overflow-x-hidden">
       {/* ZONA 1: Trilha Visual de Fases rumo ao Fechamento + Nota */}
       <div className="px-3 py-2.5 border-b border-border/70 bg-card/70 shrink-0 space-y-2 min-w-0">
         <div className="flex items-center gap-2 min-w-0">
@@ -502,34 +516,122 @@ export function LiveSalesCoachPanel({
           </Button>
         </div>
 
-        {/* Faixa de identificação da fase atual */}
+        {/* Faixa de identificação da fase atual + técnica + objetivo */}
         {displayedStep && (
-          <div className="flex items-center justify-between gap-2 px-2 py-1 rounded-lg bg-muted/50 border border-border/50 min-w-0">
-            <div className="flex items-center gap-1.5 min-w-0 flex-1">
-              <span
-                className={cn(
-                  "text-[9px] font-bold uppercase px-1.5 py-0.5 rounded-full shrink-0",
-                  displayedStep.status === "completed"
-                    ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
-                    : displayedStepIdx === activeStepIdx
-                      ? "bg-amber-500/20 text-amber-700 dark:text-amber-400"
-                      : "bg-muted text-muted-foreground",
+          <div className="px-2 py-1.5 rounded-lg bg-muted/50 border border-border/50 min-w-0 space-y-1">
+            <div className="flex items-center justify-between gap-2 min-w-0">
+              <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                <span
+                  className={cn(
+                    "text-[9px] font-bold uppercase px-1.5 py-0.5 rounded-full shrink-0",
+                    displayedStep.status === "completed"
+                      ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                      : displayedStepIdx === activeStepIdx
+                        ? "bg-amber-500/20 text-amber-700 dark:text-amber-400"
+                        : "bg-muted text-muted-foreground",
+                  )}
+                >
+                  {displayedStepIdx + 1}/{steps.length}
+                </span>
+                <span className="text-[11px] font-semibold text-foreground truncate min-w-0">
+                  {displayedStep.title}
+                </span>
+                {coachData.fast_track_active && displayedStepIdx === activeStepIdx && (
+                  <span
+                    title="Cliente deu sinal forte de compra: condução direta para fechamento"
+                    className="inline-flex items-center gap-0.5 text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 shrink-0"
+                  >
+                    <Zap className="h-2.5 w-2.5" />
+                    Fast-Track
+                  </span>
                 )}
-              >
-                {displayedStepIdx + 1}/{steps.length}
+              </div>
+              {inspectedStepIdx !== null && (
+                <button
+                  type="button"
+                  onClick={() => setInspectedStepIdx(null)}
+                  className="text-[10px] text-amber-600 dark:text-amber-400 hover:underline shrink-0 cursor-pointer font-medium"
+                >
+                  Voltar
+                </button>
+              )}
+            </div>
+
+            {displayedStep.description && (
+              <p className="text-[10px] text-muted-foreground leading-snug line-clamp-2 break-words">
+                {displayedStep.description}
+              </p>
+            )}
+
+            {displayedStepIdx === activeStepIdx &&
+              (coachData.current_stage_technique || coachData.tactical_suggestion?.strategy) && (
+                <div className="flex items-center gap-1 pt-0.5 min-w-0">
+                  <Compass className="h-3 w-3 text-amber-500 shrink-0" />
+                  <span className="text-[10px] font-medium text-amber-700 dark:text-amber-400 truncate">
+                    Técnica:{" "}
+                    {coachData.tactical_suggestion?.strategy || coachData.current_stage_technique}
+                  </span>
+                </div>
+              )}
+          </div>
+        )}
+
+        {/* Passo a passo (micro-checklist) da etapa atual */}
+        {coachData.current_stage_checklist && coachData.current_stage_checklist.length > 0 && (
+          <div className="px-2 py-1.5 rounded-lg bg-background/80 border border-border/60 space-y-1">
+            <div className="flex items-center justify-between">
+              <span className="text-[9px] font-bold uppercase tracking-wider text-muted-foreground">
+                Passo a passo desta etapa
               </span>
-              <span className="text-[11px] font-semibold text-foreground truncate min-w-0">
-                {displayedStep.title}
+              <span className="text-[9px] font-semibold text-muted-foreground">
+                {coachData.current_stage_checklist.filter((c) => c.done).length}/
+                {coachData.current_stage_checklist.length}
               </span>
             </div>
-            {inspectedStepIdx !== null && (
-              <button
-                type="button"
-                onClick={() => setInspectedStepIdx(null)}
-                className="text-[10px] text-amber-600 dark:text-amber-400 hover:underline shrink-0 cursor-pointer font-medium"
-              >
-                Voltar
-              </button>
+            <div className="space-y-1">
+              {coachData.current_stage_checklist.map((item, idx) => {
+                const firstPendingIdx = coachData.current_stage_checklist!.findIndex(
+                  (c) => !c.done,
+                );
+                const isNextFocus = !item.done && idx === firstPendingIdx;
+                return (
+                  <div
+                    key={item.id || idx}
+                    className={cn(
+                      "flex items-start gap-1.5 text-[10px] leading-tight rounded px-1 py-0.5",
+                      isNextFocus && "bg-amber-500/10 text-foreground font-semibold",
+                      item.done && "text-muted-foreground line-through opacity-75",
+                    )}
+                  >
+                    {item.done ? (
+                      <CheckCircle2 className="h-3 w-3 text-emerald-500 shrink-0 mt-0.5" />
+                    ) : (
+                      <Circle
+                        className={cn(
+                          "h-3 w-3 shrink-0 mt-0.5",
+                          isNextFocus ? "text-amber-500" : "text-muted-foreground/50",
+                        )}
+                      />
+                    )}
+                    <span className="flex-1 min-w-0 break-words">
+                      {item.label}
+                      {isNextFocus && (
+                        <span className="ml-1 text-[9px] font-bold text-amber-600 dark:text-amber-400">
+                          (agora)
+                        </span>
+                      )}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+            {coachData.current_stage_forbidden && coachData.current_stage_forbidden.length > 0 && (
+              <div className="flex items-start gap-1 pt-1 border-t border-border/40 text-[10px] text-rose-600 dark:text-rose-400 leading-tight">
+                <ShieldAlert className="h-3 w-3 shrink-0 mt-0.5" />
+                <span className="line-clamp-2 break-words">
+                  <strong>Evite agora:</strong> {coachData.current_stage_forbidden[0]}
+                </span>
+              </div>
             )}
           </div>
         )}
@@ -696,7 +798,7 @@ export function LiveSalesCoachPanel({
       </div>
 
       {/* ZONA 3: Direção ao Vivo do Coach (Fala Direta + Mensagem Pronta) */}
-      <div className="flex-1 min-h-0 min-w-0 w-full flex flex-col p-3 gap-2 overflow-hidden">
+      <div className="flex-1 min-h-[210px] min-w-0 w-full flex flex-col p-3 gap-2">
         {/* Alerta / Correção ao vivo (só aparece se a vendedora precisar ajustar algo) */}
         {currentAlert && (
           <div
