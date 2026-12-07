@@ -6,7 +6,6 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
   Sparkles,
-  Bot,
   Send,
   Trash2,
   CheckCircle2,
@@ -161,10 +160,6 @@ export function CopilotFloatingChat() {
   const [expandedActions, setExpandedActions] = useState<Record<string, boolean>>({});
   const [isExpanded, setIsExpanded] = useState(false);
   const [launcherHovered, setLauncherHovered] = useState(false);
-  const [launcherHidden, setLauncherHidden] = useState<boolean>(() => {
-    if (typeof window === "undefined") return false;
-    return localStorage.getItem("atendi_copilot_fab_hidden") === "true";
-  });
   const [activeNudge, setActiveNudge] = useState<CopilotProactiveNudge | null>(null);
   const [dismissedNudges, setDismissedNudges] = useState<Record<string, number>>(() => {
     if (typeof window === "undefined") return {};
@@ -581,7 +576,7 @@ export function CopilotFloatingChat() {
 
   // Agendador semi-aleatório de lembretes proativos (1º após ~20s, depois a cada 15-35 min)
   useEffect(() => {
-    if (isOpen || launcherHidden || availableNudges.length === 0) return;
+    if (isOpen || availableNudges.length === 0) return;
 
     let timer: ReturnType<typeof setTimeout> | null = null;
     const scheduleNext = (delayMs: number) => {
@@ -632,7 +627,7 @@ export function CopilotFloatingChat() {
     return () => {
       if (timer) clearTimeout(timer);
     };
-  }, [isOpen, launcherHidden, availableNudges, activeNudge]);
+  }, [isOpen, availableNudges, activeNudge]);
 
   // Mutação para envio de mensagem e execução das ferramentas MCP
   const sendMutation = useMutation({
@@ -831,20 +826,8 @@ export function CopilotFloatingChat() {
     }
   };
 
-  const hideLauncher = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    setLauncherHidden(true);
-    setActiveNudge(null);
-    if (typeof window !== "undefined") {
-      localStorage.setItem("atendi_copilot_fab_hidden", "true");
-    }
-    toast.info("Mascote ocultado. Você pode abrir o Copilot pelo topo ou Ctrl+J.");
-  };
-
   // Quando fechado, exibe o bonequinho flutuante interativo + balão proativo com ações de 1 clique
   if (!isOpen) {
-    if (launcherHidden) return null;
-
     const displayedNudge = activeNudge || (launcherHovered ? availableNudges[0] || null : null);
     const pendingCount = checklistPending > 0 ? checklistPending : availableNudges.length;
 
@@ -918,15 +901,6 @@ export function CopilotFloatingChat() {
 
         {/* Botão do Mascote Flutuante */}
         <div className="relative">
-          <button
-            type="button"
-            onClick={hideLauncher}
-            title="Ocultar mascote flutuante (continue abrindo pelo topo ou Ctrl+J)"
-            className="absolute -top-1.5 -left-1.5 z-10 h-5 w-5 rounded-full bg-card border border-border text-muted-foreground hover:text-foreground hover:bg-muted flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity shadow-sm cursor-pointer"
-          >
-            <X className="h-3 w-3" />
-          </button>
-
           {pendingCount > 0 && (
             <button
               type="button"
@@ -1018,23 +992,6 @@ export function CopilotFloatingChat() {
 
           {/* Ações do Header */}
           <div className="flex items-center gap-1">
-            {launcherHidden && (
-              <Button
-                variant="ghost"
-                size="icon"
-                onClick={() => {
-                  setLauncherHidden(false);
-                  if (typeof window !== "undefined") {
-                    localStorage.removeItem("atendi_copilot_fab_hidden");
-                  }
-                  toast.success("Mascote flutuante reativado!");
-                }}
-                title="Mostrar mascote flutuante"
-                className="h-7 w-7 text-muted-foreground hover:text-foreground"
-              >
-                <Bot className="h-3.5 w-3.5" />
-              </Button>
-            )}
             {messages.length > 0 && (
               <Button
                 variant="ghost"
