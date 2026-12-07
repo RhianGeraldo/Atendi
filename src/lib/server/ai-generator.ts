@@ -873,6 +873,19 @@ export async function generateAndSendAiResponse(conversationId: string, companyI
       hour: "2-digit",
       minute: "2-digit",
     });
+    const spHour = Number(
+      new Intl.DateTimeFormat("en-US", {
+        timeZone: "America/Sao_Paulo",
+        hour: "2-digit",
+        hourCycle: "h23",
+      }).format(nowUtc),
+    );
+    const saudacaoAtual =
+      spHour >= 5 && spHour < 12
+        ? "Bom dia"
+        : spHour >= 12 && spHour < 18
+          ? "Boa tarde"
+          : "Boa noite";
 
     const availableUnitsList =
       allCompanyUnits && allCompanyUnits.length > 0
@@ -891,6 +904,7 @@ export async function generateAndSendAiResponse(conversationId: string, companyI
     const contextHeader = [
       `=== CONTEXTO DO ATENDIMENTO ATUAL (DADOS AUTORITATIVOS DO SISTEMA) ===`,
       `DATA E HORA ATUAL: ${spNowStr} (Horário de Brasília - America/Sao_Paulo)`,
+      `SAUDAÇÃO OBRIGATÓRIA AGORA: "${saudacaoAtual}" (se for cumprimentar, use SOMENTE "${saudacaoAtual}" — NUNCA copie "Bom dia"/"Boa tarde"/"Boa noite" de mensagens anteriores enviadas em outro horário).`,
       `EMPRESA: ${companyName}`,
       `CANAL DE COMUNICAÇÃO: ${currentChannel}`,
       hasSpecificUnit
