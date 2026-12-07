@@ -256,9 +256,22 @@ export function normalizeSalesFunnelSteps(rawSteps: any): SalesFunnelStepConfig[
     .filter((s: any) => s && typeof s.title === "string" && s.title.trim().length > 0)
     .map((s: any, idx: number): SalesFunnelStepConfig => {
       const id = typeof s.id === "string" && s.id.trim() ? s.id.trim() : `step_${idx + 1}`;
-      const fallbackDefault =
-        DEFAULT_SALES_FUNNEL_STEPS.find((d) => d.id === id) ||
-        DEFAULT_SALES_FUNNEL_STEPS[Math.min(idx, DEFAULT_SALES_FUNNEL_STEPS.length - 1)];
+      const titleClean = s.title.trim();
+      const descClean = typeof s.description === "string" ? s.description.trim() : "";
+
+      // Só herda defaults completos se a etapa for realmente equivalente ao padrão de fábrica
+      // (evita colar checklist de "Fechamento" em uma etapa customizada de "Objeções" quando a empresa tem 6+ etapas!)
+      const titleNorm = titleClean
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .toLowerCase();
+      const matchingDefault = DEFAULT_SALES_FUNNEL_STEPS.find((d) => {
+        const dNorm = d.title
+          .normalize("NFD")
+          .replace(/[\u0300-\u036f]/g, "")
+          .toLowerCase();
+        return d.id === id && (titleNorm === dNorm || !descClean);
+      });
 
       const hasCustomChecklist = Array.isArray(s.checklist);
       const checklist: SalesStepChecklistItem[] = hasCustomChecklist
@@ -272,20 +285,22 @@ export function normalizeSalesFunnelSteps(rawSteps: any): SalesFunnelStepConfig[
               label: item.label.trim(),
               required: item.required !== false,
             }))
-        : fallbackDefault?.checklist || [];
+        : matchingDefault?.checklist || [];
 
       const forbidden_actions: string[] = Array.isArray(s.forbidden_actions)
         ? s.forbidden_actions.map((x: any) => String(x || "").trim()).filter(Boolean)
-        : fallbackDefault?.forbidden_actions || [];
+        : matchingDefault?.forbidden_actions || [];
 
       const example_scripts: string[] = Array.isArray(s.example_scripts)
         ? s.example_scripts.map((x: any) => String(x || "").trim()).filter(Boolean)
-        : fallbackDefault?.example_scripts || [];
+        : matchingDefault?.example_scripts || [];
 
-      // Se a etapa não definiu context_modules, inferir de forma segura pela posição no funil
-      const isLateStage = idx >= Math.max(2, rawSteps.length - 2);
+      // Infere módulos de contexto pelo título ou posição no funil
+      const isCommercialTitle =
+        /proposta|ancoragem|pre[çc]o|oferta|obje|fechamento|pagamento|agenda/i.test(titleNorm);
+      const isLateStage = idx >= Math.max(2, rawSteps.length - 2) || isCommercialTitle;
       const isFirstStage = idx === 0;
-      const defaultModules: SalesStepContextModules = fallbackDefault?.context_modules || {
+      const defaultModules: SalesStepContextModules = matchingDefault?.context_modules || {
         inject_catalog: isLateStage,
         inject_strategy: isLateStage,
         inject_playbook: !isFirstStage,
@@ -302,24 +317,22 @@ export function normalizeSalesFunnelSteps(rawSteps: any): SalesFunnelStepConfig[
 
       return {
         id,
-        title: s.title.trim(),
-        description: typeof s.description === "string" ? s.description.trim() : "",
+        title: titleClean,
+        description: descClean,
         sales_technique:
           typeof s.sales_technique === "string" && s.sales_technique.trim()
             ? s.sales_technique.trim()
-            : fallbackDefault?.sales_technique || "",
+            : matchingDefault?.sales_technique || "",
         stage_prompt:
           typeof s.stage_prompt === "string" && s.stage_prompt.trim()
             ? s.stage_prompt.trim()
-            : typeof s.description === "string" && s.description.trim()
-              ? s.description.trim()
-              : fallbackDefault?.stage_prompt || "",
+            : descClean || matchingDefault?.stage_prompt || "",
         checklist,
         forbidden_actions,
         advance_criteria:
           typeof s.advance_criteria === "string" && s.advance_criteria.trim()
             ? s.advance_criteria.trim()
-            : fallbackDefault?.advance_criteria || "",
+            : matchingDefault?.advance_criteria || "",
         example_scripts,
         context_modules,
       };
@@ -529,6 +542,14 @@ export function buildDynamicStagePrompt(params: {
       ? `PRÓXIMA ETAPA APÓS CONCLUIR ESTA: ${activeStepIdx + 2}. ${nextStep.title} — ${nextStep.description}`
       : "",
   ].filter(Boolean);
+
+  blocks.push(
+    `GATILHOS DE PERSUASÃO & ALTA CONVERSÃO (aplique com naturalidade na fala):`,
+    `- RESULTADO EMOCIONAL > TÉCNICA: traduza benefícios em liberdade, conforto, autoestima e alívio da dor do cliente (evite jargão frio ou textão enciclopédico).`,
+    `- PERSONALIZAÇÃO REAL: cite naturalmente o nome do cliente, a cidade/unidade, a região/pacote escolhido e os brindes/condições já mencionados.`,
+    `- AUTORIDADE & QUEBRA DE MEDO: para 1ª vez, transmita segurança/conforto usando diferenciais reais do Playbook e prova social ética ("a maioria das clientes que vem pela primeira vez..."), sem inventar números.`,
+    `- AVERSÃO À PERDA + POSSE (FECHAMENTO ASSUNTIVO): quando houver interesse/horário/preço, reforce o ganho/brinde real e feche com 2 opções concretas + posse ("Fica melhor manhã ou tarde pra eu já deixar seu horário reservado?"). Nunca ofereça teste/cortesia para quem já quer comprar!`,
+  );
 
   if (mode === "autonomous_agent") {
     blocks.push(

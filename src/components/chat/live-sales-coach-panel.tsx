@@ -19,6 +19,8 @@ import {
   Loader2,
   ChevronLeft,
   ChevronRight,
+  ChevronDown,
+  ChevronUp,
   Trophy,
   CheckCircle2,
   Circle,
@@ -129,6 +131,8 @@ export function LiveSalesCoachPanel({
   const [quickNameInput, setQuickNameInput] = useState("");
   const [inspectedStepIdx, setInspectedStepIdx] = useState<number | null>(null);
   const [alertIdx, setAlertIdx] = useState(0);
+  const [showDetails, setShowDetails] = useState(false);
+  const [showAllActions, setShowAllActions] = useState(false);
   const lastSeenConvIdRef = useRef<string>(conv.id);
   const lastSeenMessageAtRef = useRef<string | undefined>(conv.last_message_at);
 
@@ -188,6 +192,8 @@ export function LiveSalesCoachPanel({
     setInspectedStepIdx(null);
     setAlertIdx(0);
     setSpeechInserted(false);
+    setShowDetails(false);
+    setShowAllActions(false);
   }, [conv.id, resetRefresh]);
 
   // Atualização automática AO VIVO apenas quando chegar nova mensagem do CLIENTE (debounce de 3s).
@@ -429,22 +435,44 @@ export function LiveSalesCoachPanel({
 
   const steps = coachData.funnel_steps || [];
   const systemActions = coachData.system_actions || [];
-  const doneActionsCount = systemActions.filter(
-    (act, idx) => appliedActions[`${act.type}_${idx}`] || act.applied,
-  ).length;
+  const pendingSystemActions = systemActions
+    .map((act, idx) => ({ act, idx, actionKey: `${act.type}_${idx}` }))
+    .filter(({ act, actionKey }) => !(appliedActions[actionKey] || act.applied));
 
-  // Garante que o comando do Coach sempre soe pessoal para a vendedora
-  const rawDirective = coachData.tactical_suggestion?.objective || "";
-  const directiveText = rawDirective.toLowerCase().startsWith(sellerFirstName.toLowerCase())
-    ? rawDirective
-    : rawDirective
-      ? `${sellerFirstName}, ${rawDirective.charAt(0).toLowerCase()}${rawDirective.slice(1)}`
-      : `${sellerFirstName}, envie a mensagem abaixo para avançar a venda.`;
+  const stageChecklist = coachData.current_stage_checklist || [];
+  const stageChecklistDone = stageChecklist.filter((c) => c.done).length;
+  const nextStageStepNumber = Math.min(stageChecklistDone + 1, Math.max(1, stageChecklist.length));
+  const stageTechnique =
+    coachData.tactical_suggestion?.strategy || coachData.current_stage_technique || "";
+  const primaryForbidden = coachData.current_stage_forbidden?.[0] || "";
+  const hasDetailsToInspect =
+    stageChecklist.length > 0 || memoryPills.length > 0 || Boolean(stageTechnique);
+
+  // Garante que o comando do Coach soe pessoal (sem nunca prefixar "Admin, " ou "Você, ")
+  const isGenericSeller = [
+    "admin",
+    "administrador",
+    "suporte",
+    "atendimento",
+    "vendedora",
+    "vendedor",
+    "equipe",
+    "sistema",
+    "você",
+  ].includes(sellerFirstName.toLowerCase());
+  const rawDirective = (coachData.tactical_suggestion?.objective || "")
+    .replace(/^admin,?\s*/i, "")
+    .trim();
+  const directiveText = !rawDirective
+    ? "Envie a mensagem abaixo para avançar a venda."
+    : isGenericSeller || rawDirective.toLowerCase().startsWith(sellerFirstName.toLowerCase())
+      ? rawDirective.charAt(0).toUpperCase() + rawDirective.slice(1)
+      : `${sellerFirstName}, ${rawDirective.charAt(0).toLowerCase()}${rawDirective.slice(1)}`;
 
   return (
     <div className="flex h-full w-full min-w-0 flex-col bg-background/50 overflow-y-auto overflow-x-hidden">
-      {/* ZONA 1: Trilha Visual de Fases rumo ao Fechamento + Nota */}
-      <div className="px-3 py-2.5 border-b border-border/70 bg-card/70 shrink-0 space-y-2 min-w-0">
+      {/* 1. TOPO LÚDICO COMPACTO: Nota + Trilha + Nome da Etapa */}
+      <div className="px-3 py-2.5 border-b border-border/60 bg-card/70 shrink-0 space-y-2 min-w-0">
         <div className="flex items-center gap-2 min-w-0">
           <ScoreRing
             score={coachData.score || 0}
@@ -452,11 +480,11 @@ export function LiveSalesCoachPanel({
             awaitingFirstReply={coachData.awaiting_first_reply}
           />
 
-          {/* Trilha Horizontal Compacta (1 -> ... -> 🏆) */}
+          {/* Trilha Horizontal Lúdica (1 -> ... -> 🏆) */}
           {steps.length > 0 && (
             <div className="flex-1 min-w-0">
               <div className="relative flex items-center justify-between px-1">
-                <div className="pointer-events-none absolute left-3 right-3 top-1/2 -translate-y-1/2 h-1 bg-muted rounded-full overflow-hidden z-0">
+                <div className="pointer-events-none absolute left-3 right-3 top-1/2 -translate-y-1/2 h-1.5 bg-muted rounded-full overflow-hidden z-0">
                   <div
                     className="h-full bg-emerald-500 transition-all duration-500 rounded-full"
                     style={{
@@ -516,294 +544,194 @@ export function LiveSalesCoachPanel({
           </Button>
         </div>
 
-        {/* Faixa de identificação da fase atual + técnica + objetivo */}
+        {/* Linha limpa da etapa atual (só mostra descrição se estiver inspecionando outra bolinha) */}
         {displayedStep && (
-          <div className="px-2 py-1.5 rounded-lg bg-muted/50 border border-border/50 min-w-0 space-y-1">
-            <div className="flex items-center justify-between gap-2 min-w-0">
-              <div className="flex items-center gap-1.5 min-w-0 flex-1">
+          <div className="flex items-center justify-between gap-2 px-1 min-w-0">
+            <div className="flex items-center gap-1.5 min-w-0 flex-1">
+              <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400 shrink-0">
+                Etapa {displayedStepIdx + 1}/{steps.length}
+              </span>
+              <span className="text-[11px] font-semibold text-foreground truncate min-w-0">
+                · {displayedStep.title}
+              </span>
+              {coachData.fast_track_active && displayedStepIdx === activeStepIdx && (
                 <span
-                  className={cn(
-                    "text-[9px] font-bold uppercase px-1.5 py-0.5 rounded-full shrink-0",
-                    displayedStep.status === "completed"
-                      ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
-                      : displayedStepIdx === activeStepIdx
-                        ? "bg-amber-500/20 text-amber-700 dark:text-amber-400"
-                        : "bg-muted text-muted-foreground",
-                  )}
+                  title="Cliente pronto para fechar: condução direta!"
+                  className="inline-flex items-center gap-0.5 text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 shrink-0"
                 >
-                  {displayedStepIdx + 1}/{steps.length}
+                  <Zap className="h-2.5 w-2.5" />
+                  Rápido
                 </span>
-                <span className="text-[11px] font-semibold text-foreground truncate min-w-0">
-                  {displayedStep.title}
-                </span>
-                {coachData.fast_track_active && displayedStepIdx === activeStepIdx && (
-                  <span
-                    title="Cliente deu sinal forte de compra: condução direta para fechamento"
-                    className="inline-flex items-center gap-0.5 text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 shrink-0"
-                  >
-                    <Zap className="h-2.5 w-2.5" />
-                    Fast-Track
-                  </span>
-                )}
-              </div>
-              {inspectedStepIdx !== null && (
+              )}
+            </div>
+            {inspectedStepIdx !== null && (
+              <button
+                type="button"
+                onClick={() => setInspectedStepIdx(null)}
+                className="text-[10px] text-amber-600 dark:text-amber-400 hover:underline shrink-0 cursor-pointer font-medium"
+              >
+                Voltar
+              </button>
+            )}
+          </div>
+        )}
+
+        {inspectedStepIdx !== null && displayedStep?.description && (
+          <p className="text-[11px] text-muted-foreground bg-muted/50 rounded-lg px-2.5 py-1.5 leading-snug">
+            {displayedStep.description}
+          </p>
+        )}
+      </div>
+
+      {/* 2. CHECKLIST DE AÇÕES RÁPIDAS NO TOPO (como antes, compacto) */}
+      {pendingSystemActions.length > 0 && (
+        <div className="px-3 py-2 border-b border-border/60 bg-primary/[0.03] shrink-0 space-y-1.5 min-w-0">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-foreground flex items-center gap-1.5">
+              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+              Ações rápidas
+            </span>
+            <div className="flex items-center gap-1.5">
+              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-400">
+                {pendingSystemActions.length} pendente{pendingSystemActions.length > 1 ? "s" : ""}
+              </span>
+              {pendingSystemActions.length > 2 && (
                 <button
                   type="button"
-                  onClick={() => setInspectedStepIdx(null)}
-                  className="text-[10px] text-amber-600 dark:text-amber-400 hover:underline shrink-0 cursor-pointer font-medium"
+                  onClick={() => setShowAllActions((v) => !v)}
+                  className="text-[10px] font-semibold text-amber-600 dark:text-amber-400 hover:underline cursor-pointer"
                 >
-                  Voltar
+                  {showAllActions ? "Menos" : "Ver todas"}
                 </button>
               )}
             </div>
-
-            {displayedStep.description && (
-              <p className="text-[10px] text-muted-foreground leading-snug line-clamp-2 break-words">
-                {displayedStep.description}
-              </p>
-            )}
-
-            {displayedStepIdx === activeStepIdx &&
-              (coachData.current_stage_technique || coachData.tactical_suggestion?.strategy) && (
-                <div className="flex items-center gap-1 pt-0.5 min-w-0">
-                  <Compass className="h-3 w-3 text-amber-500 shrink-0" />
-                  <span className="text-[10px] font-medium text-amber-700 dark:text-amber-400 truncate">
-                    Técnica:{" "}
-                    {coachData.tactical_suggestion?.strategy || coachData.current_stage_technique}
-                  </span>
-                </div>
-              )}
           </div>
-        )}
 
-        {/* Passo a passo (micro-checklist) da etapa atual */}
-        {coachData.current_stage_checklist && coachData.current_stage_checklist.length > 0 && (
-          <div className="px-2 py-1.5 rounded-lg bg-background/80 border border-border/60 space-y-1">
-            <div className="flex items-center justify-between">
-              <span className="text-[9px] font-bold uppercase tracking-wider text-muted-foreground">
-                Passo a passo desta etapa
-              </span>
-              <span className="text-[9px] font-semibold text-muted-foreground">
-                {coachData.current_stage_checklist.filter((c) => c.done).length}/
-                {coachData.current_stage_checklist.length}
-              </span>
-            </div>
-            <div className="space-y-1">
-              {coachData.current_stage_checklist.map((item, idx) => {
-                const firstPendingIdx = coachData.current_stage_checklist!.findIndex(
-                  (c) => !c.done,
+          <div className="space-y-1.5 min-w-0">
+            {(showAllActions
+              ? pendingSystemActions.slice(0, 4)
+              : pendingSystemActions.slice(0, 2)
+            ).map(({ act, actionKey }) => {
+              const isRunningThis = pendingActionKey === actionKey;
+              const needsInput = !!act.needs_input;
+
+              const icon =
+                act.type === "set_name" ? (
+                  <User className="h-3.5 w-3.5 text-indigo-500" />
+                ) : act.type === "set_source" ? (
+                  <Tag className="h-3.5 w-3.5 text-sky-500" />
+                ) : act.type === "set_unit" ? (
+                  <Building2 className="h-3.5 w-3.5 text-amber-500" />
+                ) : act.type === "create_opportunity" ? (
+                  <Target className="h-3.5 w-3.5 text-emerald-500" />
+                ) : (
+                  <Calendar className="h-3.5 w-3.5 text-purple-500" />
                 );
-                const isNextFocus = !item.done && idx === firstPendingIdx;
+
+              if (editingNameKey === actionKey) {
                 return (
-                  <div
-                    key={item.id || idx}
-                    className={cn(
-                      "flex items-start gap-1.5 text-[10px] leading-tight rounded px-1 py-0.5",
-                      isNextFocus && "bg-amber-500/10 text-foreground font-semibold",
-                      item.done && "text-muted-foreground line-through opacity-75",
-                    )}
+                  <form
+                    key={actionKey}
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const trimmed = quickNameInput.trim();
+                      if (!trimmed) return;
+                      applyActionMutation.mutate(
+                        {
+                          actionType: "set_name",
+                          payload: { name: trimmed },
+                          actionKey,
+                        },
+                        {
+                          onSuccess: () => {
+                            setEditingNameKey(null);
+                            setQuickNameInput("");
+                          },
+                        },
+                      );
+                    }}
+                    className="w-full min-w-0 flex items-center gap-1.5 px-2 py-1.5 rounded-xl border border-primary/50 bg-card shadow-2xs"
                   >
-                    {item.done ? (
-                      <CheckCircle2 className="h-3 w-3 text-emerald-500 shrink-0 mt-0.5" />
-                    ) : (
-                      <Circle
-                        className={cn(
-                          "h-3 w-3 shrink-0 mt-0.5",
-                          isNextFocus ? "text-amber-500" : "text-muted-foreground/50",
-                        )}
-                      />
-                    )}
-                    <span className="flex-1 min-w-0 break-words">
-                      {item.label}
-                      {isNextFocus && (
-                        <span className="ml-1 text-[9px] font-bold text-amber-600 dark:text-amber-400">
-                          (agora)
-                        </span>
+                    <Input
+                      autoFocus
+                      value={quickNameInput}
+                      onChange={(e) => setQuickNameInput(e.target.value)}
+                      placeholder="Digite o nome do cliente..."
+                      className="h-7 text-xs flex-1 min-w-0"
+                      disabled={isRunningThis}
+                    />
+                    <Button
+                      type="submit"
+                      size="sm"
+                      disabled={isRunningThis || quickNameInput.trim().length < 2}
+                      className="h-7 px-2.5 text-[10px] font-bold bg-emerald-500 hover:bg-emerald-600 text-white shrink-0 cursor-pointer"
+                    >
+                      {isRunningThis ? <Loader2 className="h-3 w-3 animate-spin" /> : "Salvar"}
+                    </Button>
+                  </form>
+                );
+              }
+
+              return (
+                <button
+                  key={actionKey}
+                  type="button"
+                  disabled={applyActionMutation.isPending}
+                  onClick={() => {
+                    if (needsInput) {
+                      if (act.type === "set_name") {
+                        setEditingNameKey(actionKey);
+                        setQuickNameInput("");
+                      } else if (onOpenContactInfo) {
+                        onOpenContactInfo();
+                      }
+                      return;
+                    }
+                    applyActionMutation.mutate({
+                      actionType: act.type,
+                      payload: act.payload,
+                      actionKey,
+                    });
+                  }}
+                  title={act.description || act.label}
+                  className="w-full min-w-0 flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl border border-border bg-card hover:bg-primary/5 hover:border-primary/50 text-left transition-all cursor-pointer shadow-2xs active:scale-[0.99]"
+                >
+                  <div className="flex items-center gap-2 min-w-0 flex-1">
+                    <span className="shrink-0">
+                      {isRunningThis ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
+                      ) : (
+                        icon
                       )}
+                    </span>
+                    <span className="text-[11px] font-medium text-foreground truncate min-w-0">
+                      {act.label}
                     </span>
                   </div>
-                );
-              })}
-            </div>
-            {coachData.current_stage_forbidden && coachData.current_stage_forbidden.length > 0 && (
-              <div className="flex items-start gap-1 pt-1 border-t border-border/40 text-[10px] text-rose-600 dark:text-rose-400 leading-tight">
-                <ShieldAlert className="h-3 w-3 shrink-0 mt-0.5" />
-                <span className="line-clamp-2 break-words">
-                  <strong>Evite agora:</strong> {coachData.current_stage_forbidden[0]}
-                </span>
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-
-      {/* ZONA 2: Checklist Visual em Destaque logo no topo */}
-      <div className="px-3 py-2.5 border-b border-border/70 bg-primary/[0.03] shrink-0 min-w-0 w-full overflow-hidden">
-        {systemActions.length > 0 ? (
-          <div className="space-y-1.5 min-w-0">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-foreground flex items-center gap-1.5">
-                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
-                Checklist agora
-              </span>
-              <span
-                className={cn(
-                  "text-[10px] font-bold px-1.5 py-0.5 rounded-full",
-                  doneActionsCount === systemActions.length
-                    ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
-                    : "bg-amber-500/15 text-amber-700 dark:text-amber-400",
-                )}
-              >
-                {doneActionsCount}/{systemActions.length} feitas
-              </span>
-            </div>
-
-            <div className="space-y-1.5 min-w-0">
-              {systemActions.slice(0, 4).map((act, idx) => {
-                const actionKey = `${act.type}_${idx}`;
-                const isApplied = appliedActions[actionKey] || act.applied;
-                const isRunningThis = pendingActionKey === actionKey;
-                const needsInput = !!act.needs_input && !isApplied;
-
-                const icon =
-                  act.type === "set_name" ? (
-                    <User className="h-3.5 w-3.5 text-indigo-500" />
-                  ) : act.type === "set_source" ? (
-                    <Tag className="h-3.5 w-3.5 text-sky-500" />
-                  ) : act.type === "set_unit" ? (
-                    <Building2 className="h-3.5 w-3.5 text-amber-500" />
-                  ) : act.type === "create_opportunity" ? (
-                    <Target className="h-3.5 w-3.5 text-emerald-500" />
-                  ) : (
-                    <Calendar className="h-3.5 w-3.5 text-purple-500" />
-                  );
-
-                if (editingNameKey === actionKey && !isApplied) {
-                  return (
-                    <form
-                      key={actionKey}
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        const trimmed = quickNameInput.trim();
-                        if (!trimmed) return;
-                        applyActionMutation.mutate(
-                          {
-                            actionType: "set_name",
-                            payload: { name: trimmed },
-                            actionKey,
-                          },
-                          {
-                            onSuccess: () => {
-                              setEditingNameKey(null);
-                              setQuickNameInput("");
-                            },
-                          },
-                        );
-                      }}
-                      className="w-full min-w-0 flex items-center gap-1.5 px-2 py-1.5 rounded-lg border border-primary/50 bg-card shadow-2xs"
-                    >
-                      <Input
-                        autoFocus
-                        value={quickNameInput}
-                        onChange={(e) => setQuickNameInput(e.target.value)}
-                        placeholder="Digite o nome do cliente..."
-                        className="h-7 text-xs flex-1 min-w-0"
-                        disabled={isRunningThis}
-                      />
-                      <Button
-                        type="submit"
-                        size="sm"
-                        disabled={isRunningThis || quickNameInput.trim().length < 2}
-                        className="h-7 px-2.5 text-[10px] font-bold bg-emerald-500 hover:bg-emerald-600 text-white shrink-0 cursor-pointer"
-                      >
-                        {isRunningThis ? <Loader2 className="h-3 w-3 animate-spin" /> : "Salvar"}
-                      </Button>
-                    </form>
-                  );
-                }
-
-                return (
-                  <button
-                    key={actionKey}
-                    type="button"
-                    disabled={isApplied || applyActionMutation.isPending}
-                    onClick={() => {
-                      if (needsInput) {
-                        if (act.type === "set_name") {
-                          setEditingNameKey(actionKey);
-                          setQuickNameInput("");
-                        } else if (onOpenContactInfo) {
-                          onOpenContactInfo();
-                        }
-                        return;
-                      }
-                      applyActionMutation.mutate({
-                        actionType: act.type,
-                        payload: act.payload,
-                        actionKey,
-                      });
-                    }}
-                    title={act.description || act.label}
+                  <span
                     className={cn(
-                      "w-full min-w-0 flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-left transition-all overflow-hidden shadow-2xs",
-                      isApplied
-                        ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-400 cursor-default"
-                        : "bg-card hover:bg-primary/5 hover:border-primary/60 border-border text-foreground cursor-pointer active:scale-[0.99]",
+                      "text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0",
+                      needsInput
+                        ? "bg-muted text-foreground border border-border"
+                        : "bg-amber-500 text-amber-950",
                     )}
                   >
-                    <div className="flex items-start gap-2 min-w-0 flex-1">
-                      <span className="mt-0.5 shrink-0">
-                        {isRunningThis ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
-                        ) : isApplied ? (
-                          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
-                        ) : (
-                          <Circle className="h-3.5 w-3.5 text-amber-500/70" />
-                        )}
-                      </span>
-                      <span className="mt-0.5 shrink-0">{icon}</span>
-                      <span
-                        className={cn(
-                          "text-[11px] font-medium leading-snug break-words min-w-0",
-                          isApplied && "line-through opacity-75",
-                        )}
-                      >
-                        {act.label}
-                      </span>
-                    </div>
-
-                    <span
-                      className={cn(
-                        "text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0",
-                        isApplied
-                          ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
-                          : needsInput
-                            ? "bg-muted text-foreground border border-border"
-                            : "bg-amber-500 text-amber-950",
-                      )}
-                    >
-                      {isApplied ? "Feito" : needsInput ? "Preencher" : "Fazer"}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+                    {needsInput ? "Preencher" : "Fazer"}
+                  </span>
+                </button>
+              );
+            })}
           </div>
-        ) : (
-          <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-xs text-emerald-700 dark:text-emerald-400">
-            <CheckCircle2 className="h-4 w-4 shrink-0" />
-            <span className="truncate font-medium">Checklist em dia — foco total na conversa!</span>
-          </div>
-        )}
-      </div>
+        </div>
+      )}
 
-      {/* ZONA 3: Direção ao Vivo do Coach (Fala Direta + Mensagem Pronta) */}
-      <div className="flex-1 min-h-[210px] min-w-0 w-full flex flex-col p-3 gap-2">
-        {/* Alerta / Correção ao vivo (só aparece se a vendedora precisar ajustar algo) */}
+      {/* 3. CORPO PRINCIPAL: FOCO 100% NO QUE FAZER AGORA */}
+      <div className="flex-1 min-w-0 w-full flex flex-col p-3 gap-2.5">
+        {/* Alerta de correção (só aparece se houver erro real) */}
         {currentAlert && (
           <div
             className={cn(
-              "px-2.5 py-1.5 rounded-lg border text-[11px] flex items-center gap-2 shrink-0 min-w-0",
+              "px-2.5 py-2 rounded-xl border text-[11px] flex items-center gap-2 shrink-0 min-w-0",
               currentAlert.severity === "danger"
                 ? "bg-destructive/10 border-destructive/30 text-destructive dark:text-red-400"
                 : currentAlert.severity === "warning"
@@ -812,7 +740,7 @@ export function LiveSalesCoachPanel({
             )}
           >
             <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-            <span className="flex-1 min-w-0 leading-tight line-clamp-2 break-words font-medium">
+            <span className="flex-1 min-w-0 leading-snug line-clamp-2 break-words font-medium">
               {currentAlert.message}
             </span>
             {corrections.length > 1 && (
@@ -841,19 +769,24 @@ export function LiveSalesCoachPanel({
           </div>
         )}
 
-        {/* Card Principal: Comando do Coach + Fala Pronta */}
+        {/* CARD HERO: A Missão de Agora + Balão de Fala Pronta */}
         {coachData.tactical_suggestion && (
-          <div className="flex-1 min-h-0 min-w-0 w-full flex flex-col rounded-xl border border-amber-500/35 bg-gradient-to-br from-amber-500/10 via-amber-500/5 to-card p-3 shadow-xs overflow-hidden">
-            {/* Cabeçalho do Coach falando com a vendedora */}
-            <div className="flex items-start gap-2 shrink-0 min-w-0">
-              <div className="h-7 w-7 rounded-full bg-amber-500 text-amber-950 flex items-center justify-center shrink-0 shadow-xs mt-0.5">
+          <div className="flex-1 min-h-[220px] min-w-0 w-full flex flex-col rounded-2xl border-2 border-amber-500/35 bg-gradient-to-b from-amber-500/10 via-amber-500/[0.03] to-card p-3.5 shadow-xs">
+            {/* Cabeçalho lúdico da missão */}
+            <div className="flex items-start gap-2.5 shrink-0 min-w-0">
+              <div className="h-8 w-8 rounded-2xl bg-amber-500 text-amber-950 flex items-center justify-center shrink-0 shadow-xs">
                 <Bot className="h-4 w-4" />
               </div>
-              <div className="flex-1 min-w-0">
+              <div className="flex-1 min-w-0 space-y-0.5">
                 <div className="flex items-center gap-1.5 flex-wrap">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400">
-                    Próximo passo
+                  <span className="text-[10px] font-extrabold uppercase tracking-wider text-amber-600 dark:text-amber-400">
+                    Faça isso agora
                   </span>
+                  {stageChecklist.length > 0 && (
+                    <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300">
+                      Passo {nextStageStepNumber}/{stageChecklist.length}
+                    </span>
+                  )}
                   {coachData.buying_signal?.detected && (
                     <span
                       title={coachData.buying_signal.label || "Sinal de compra detectado!"}
@@ -869,28 +802,28 @@ export function LiveSalesCoachPanel({
                     </span>
                   )}
                 </div>
-                <p className="text-xs font-semibold text-foreground leading-snug line-clamp-2 break-words">
+                <p className="text-[13px] font-semibold text-foreground leading-snug break-words">
                   {directiveText}
                 </p>
               </div>
             </div>
 
-            {/* Balão da mensagem pronta para enviar */}
-            <div className="flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden my-2 bg-background/95 border border-amber-500/20 rounded-xl p-2.5 text-xs leading-relaxed text-foreground select-text shadow-2xs break-words whitespace-pre-wrap">
-              <div className="flex items-center gap-1 text-[10px] font-medium text-muted-foreground mb-1">
+            {/* Balão limpo da mensagem pronta */}
+            <div className="flex-1 min-h-[88px] min-w-0 overflow-y-auto overflow-x-hidden my-3 bg-background border border-amber-500/20 rounded-2xl p-3 text-[13px] leading-relaxed text-foreground select-text shadow-2xs break-words whitespace-pre-wrap">
+              <div className="flex items-center gap-1 text-[10px] font-medium text-muted-foreground mb-1.5">
                 <MessageSquareText className="h-3 w-3 text-amber-500 shrink-0" />
-                <span>Fale isso com o cliente:</span>
+                <span>Mande essa mensagem:</span>
               </div>
               &ldquo;{coachData.tactical_suggestion.suggested_speech}&rdquo;
             </div>
 
-            {/* Botão Principal (marca como concluído ao inserir) */}
+            {/* Botão Principal grande e satisfatório */}
             <div className="flex items-center gap-2 shrink-0 min-w-0">
               <Button
                 size="sm"
                 onClick={() => handleInsertSpeech(coachData.tactical_suggestion.suggested_speech)}
                 className={cn(
-                  "flex-1 min-w-0 font-bold text-xs h-8 gap-1.5 shadow-2xs cursor-pointer transition-all",
+                  "flex-1 min-w-0 font-bold text-xs h-9 rounded-xl gap-1.5 shadow-xs cursor-pointer transition-all",
                   speechInserted
                     ? "bg-emerald-500 hover:bg-emerald-600 text-white"
                     : "bg-amber-500 hover:bg-amber-600 text-amber-950",
@@ -898,12 +831,12 @@ export function LiveSalesCoachPanel({
               >
                 {speechInserted ? (
                   <>
-                    <Check className="h-3.5 w-3.5 shrink-0" />
+                    <Check className="h-4 w-4 shrink-0" />
                     <span className="truncate">Inserida no Chat!</span>
                   </>
                 ) : (
                   <>
-                    <ArrowDownLeft className="h-3.5 w-3.5 shrink-0" />
+                    <ArrowDownLeft className="h-4 w-4 shrink-0" />
                     <span className="truncate">Inserir no Chat</span>
                   </>
                 )}
@@ -912,7 +845,7 @@ export function LiveSalesCoachPanel({
                 variant="outline"
                 size="icon"
                 onClick={() => handleCopySpeech(coachData.tactical_suggestion.suggested_speech)}
-                className="h-8 w-8 shrink-0 bg-background/70 hover:bg-background cursor-pointer"
+                className="h-9 w-9 rounded-xl shrink-0 bg-background/70 hover:bg-background cursor-pointer"
                 title="Copiar texto"
               >
                 {copied ? (
@@ -922,46 +855,109 @@ export function LiveSalesCoachPanel({
                 )}
               </Button>
             </div>
+
+            {/* Dica preventiva ultra-curta (1 linha discreta) */}
+            {primaryForbidden && (
+              <div className="flex items-center gap-1.5 mt-2.5 pt-2 border-t border-border/50 text-[10px] text-muted-foreground min-w-0">
+                <ShieldAlert className="h-3 w-3 text-rose-500 shrink-0" />
+                <span className="truncate" title={primaryForbidden}>
+                  <strong className="text-rose-600 dark:text-rose-400">Evite:</strong>{" "}
+                  {primaryForbidden}
+                </span>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* 4. GAVETA RECOLHÍVEL DE DETALHES (fechada por padrão para manter a tela super limpa) */}
+        {hasDetailsToInspect && (
+          <div className="shrink-0 min-w-0 pt-0.5">
+            <button
+              type="button"
+              onClick={() => setShowDetails((v) => !v)}
+              className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[11px] font-medium text-muted-foreground hover:text-foreground hover:bg-muted/50 transition-colors cursor-pointer"
+            >
+              <span className="flex items-center gap-1.5">
+                <Lightbulb className="h-3.5 w-3.5 text-amber-500" />
+                Ver passos e resumo
+                {stageChecklist.length > 0 && (
+                  <span className="text-[10px] opacity-75">
+                    ({stageChecklistDone}/{stageChecklist.length})
+                  </span>
+                )}
+              </span>
+              {showDetails ? (
+                <ChevronUp className="h-3.5 w-3.5" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5" />
+              )}
+            </button>
+
+            {showDetails && (
+              <div className="mt-1.5 p-2.5 rounded-xl border border-border/60 bg-card/60 space-y-2.5 text-[11px]">
+                {stageTechnique && (
+                  <div className="flex items-center gap-1.5 text-amber-700 dark:text-amber-400 font-medium">
+                    <Compass className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">Técnica: {stageTechnique}</span>
+                  </div>
+                )}
+
+                {stageChecklist.length > 0 && (
+                  <div className="space-y-1">
+                    {stageChecklist.map((item, idx) => {
+                      const firstPendingIdx = stageChecklist.findIndex((c) => !c.done);
+                      const isNextFocus = !item.done && idx === firstPendingIdx;
+                      return (
+                        <div
+                          key={item.id || idx}
+                          className={cn(
+                            "flex items-start gap-1.5 text-[11px] leading-snug rounded px-1.5 py-0.5",
+                            isNextFocus && "bg-amber-500/10 text-foreground font-semibold",
+                            item.done && "text-muted-foreground line-through opacity-75",
+                          )}
+                        >
+                          {item.done ? (
+                            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500 shrink-0 mt-0.5" />
+                          ) : (
+                            <Circle
+                              className={cn(
+                                "h-3.5 w-3.5 shrink-0 mt-0.5",
+                                isNextFocus ? "text-amber-500" : "text-muted-foreground/50",
+                              )}
+                            />
+                          )}
+                          <span className="flex-1 min-w-0 break-words">{item.label}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {memoryPills.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1 pt-1.5 border-t border-border/50">
+                    {memoryPills.map((pill, i) => (
+                      <Badge
+                        key={i}
+                        variant={pill.tone === "danger" ? "destructive" : "secondary"}
+                        title={pill.label}
+                        className={cn(
+                          "text-[10px] font-normal py-0 h-5 max-w-[160px] truncate block leading-5",
+                          pill.tone === "amber" &&
+                            "bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/30",
+                          pill.tone === "danger" &&
+                            "bg-destructive/15 text-destructive border border-destructive/20",
+                        )}
+                      >
+                        {pill.label}
+                      </Badge>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
       </div>
-
-      {/* ZONA 4: Faixa discreta de Memória (só aparece se houver fatos relevantes) */}
-      {memoryPills.length > 0 && (
-        <div className="px-3 py-2 border-t border-border/60 bg-card/40 shrink-0 min-w-0 w-full overflow-hidden">
-          <div className="flex flex-wrap items-center gap-1 min-w-0">
-            <Lightbulb className="h-3 w-3 text-amber-500 shrink-0 mr-0.5" />
-            {memoryPills.slice(0, 3).map((pill, i) => (
-              <Badge
-                key={i}
-                variant={pill.tone === "danger" ? "destructive" : "secondary"}
-                title={pill.label}
-                className={cn(
-                  "text-[10px] font-normal py-0 h-5 max-w-[130px] truncate block leading-5",
-                  pill.tone === "amber" &&
-                    "bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/30",
-                  pill.tone === "danger" &&
-                    "bg-destructive/15 text-destructive border border-destructive/20",
-                )}
-              >
-                {pill.label}
-              </Badge>
-            ))}
-            {memoryPills.length > 3 && (
-              <Badge
-                variant="outline"
-                title={memoryPills
-                  .slice(3)
-                  .map((p) => p.label)
-                  .join(" · ")}
-                className="text-[10px] font-medium py-0 h-5"
-              >
-                +{memoryPills.length - 3}
-              </Badge>
-            )}
-          </div>
-        </div>
-      )}
     </div>
   );
 }

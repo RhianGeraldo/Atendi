@@ -1368,7 +1368,7 @@ export async function generateAndSendAiResponse(conversationId: string, companyI
       function: {
         name: "definir_unidade",
         description:
-          "Define ou altera a unidade física da clínica para este atendimento (ex: quando o cliente informa qual cidade/unidade prefere ser atendido entre Aracruz, Linhares, Mantena, São Mateus ou Serra).",
+          "OBRIGATÓRIO: Acione IMEDIATAMENTE sempre que o cliente mencionar qualquer cidade ou unidade da rede (Aracruz, Linhares, Mantena, São Mateus ou Serra) em qualquer parte da mensagem — mesmo que ele faça outra pergunta na mesma frase! Pode ser chamada junto com delegar_para_outro_agente_ia na mesma resposta.",
         parameters: {
           type: "object",
           properties: {
@@ -2074,29 +2074,126 @@ export async function generateAndSendAiResponse(conversationId: string, companyI
               return !searchTerm && inputAreas.length === 0;
             });
 
-            const pool = matched.length > 0 ? matched : pkgs.slice(0, 5);
-            toolExecutionResults[call.id] = {
-              encontrado: true,
-              total_encontrados: pool.length,
-              pacotes: pool.map((p) => ({
-                nome: p.name,
-                tipo: p.type,
-                areas: p.areas,
-                sessoes: p.sessions_count,
-                parcelamento:
+            const hasSpecificQuery = Boolean(searchTerm || inputAreas.length > 0);
+            if (matched.length === 0 && hasSpecificQuery) {
+              toolExecutionResults[call.id] = {
+                encontrado: false,
+                mensagem: `Nenhum pacote com valor fixo cadastrado no catálogo para "${searchTerm || inputAreas.join(", ")}". NUNCA informe valores de outros procedimentos (como depilação a laser) para este serviço! Explique com clareza que o valor depende de uma avaliação rápida na unidade (tamanho/área/protocolo) e convide o cliente para agendar a avaliação.`,
+                pacotes_cadastrados_outros_servicos: pkgs.slice(0, 5).map((p) => p.name),
+              };
+              console.log(
+                `[ai-generator] Tool buscar_servicos_combos sem match para "${searchTerm || inputAreas.join(", ")}" (evitou preço de serviço errado) para conv ${conv.id}`,
+              );
+            } else {
+              const pool = matched.length > 0 ? matched : pkgs.slice(0, 5);
+              const formattedPackages = pool.map((p) => {
+                const parcText =
                   p.installment_text ||
                   (p.installment_value
                     ? `12x de R$ ${Number(p.installment_value).toFixed(2)}`
-                    : null),
-                a_vista: p.cash_price ? `R$ ${Number(p.cash_price).toFixed(2)}` : null,
-                bonus: p.bonus_gift,
-                dica_venda: p.sales_pitch,
-                papel_estrategico: p.strategic_role,
-              })),
-            };
-            console.log(
-              `[ai-generator] Tool buscar_servicos_combos retornou ${pool.length} pacotes para conv ${conv.id}`,
-            );
+                    : null);
+                // Calcula automaticamente o valor total do pacote a partir de "12x de R$ 84,90" se cash_price estiver nulo
+                let computedTotal: number | null = p.cash_price ? Number(p.cash_price) : null;
+                if (!computedTotal && parcText) {
+                  const m = parcText.match(/(\d+)\s*x\s*(?:de\s*)?R?\$?\s*([\d.,]+)/i);
+                  if (m) {
+                    const qty = Number(m[1]);
+                    const unitVal = parseCurrencyValue(m[2]);
+                    if (qty > 0 && unitVal > 0) {
+                      computedTotal = Number((qty * unitVal).toFixed(2));
+                    }
+                  }
+                }
+                const totalFormatted = computedTotal
+                  ? `R$ ${computedTotal.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                  : null;
+                return {
+                  nome: p.name,
+                  tipo: p.type,
+                  areas: p.areas,
+                  sessoes: p.sessions_count,
+                  parcelamento: parcText,
+                  valor_total_pacote: totalFormatted,
+                  valor_total_numerico: computedTotal,
+                  a_vista: p.cash_price
+                    ? `R$ ${Number(p.cash_price).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                    : totalFormatted
+                      ? `${totalFormatted} (valor total do pacote; consulte condições de desconto à vista na unidade)`
+                      : null,
+                  bonus: p.bonus_gift,
+                  dica_venda: p.sales_pitch,
+                  papel_estrategico: p.strategic_role,
+                };
+              });
+
+              toolExecutionResults[call.id] = {
+                encontrado: true,
+                total_encontrados: pool.length,
+                regra_critica_preco:
+                  "ATENÇÃO: O valor em 'parcelamento' (ex: 12x de R$ 84,90) é o valor de CADA PARCELA MENSAL, NUNCA o valor total à vista no Pix! Se 'a_vista' não estiver cadastrado separadamente, informe 'valor_total_pacote' para pagamento à vista/Pix e use esse valor numérico ao chamar criar_oportunidade.",
+                pacotes: formattedPackages,
+              };
+
+              // Garantia determinística de CRM: se o agente tem allow_opportunities e consultou preços do catálogo,
+              // garante oportunidade aberta com valor real do pacote (sem duplicar se já existir!)
+              const topPkg = formattedPackages[0];
+              if (agent.allow_opportunities && conv.contact_id && topPkg) {
+                if (crmOppCreateData) {
+                  if (!crmOppCreateData.value && topPkg.valor_total_numerico) {
+                    crmOppCreateData.value = topPkg.valor_total_numerico;
+                  }
+                } else {
+                  const { data: existingOpenOpps } = await supabaseAdmin
+                    .from("opportunities")
+                    .select("id")
+                    .eq("contact_id", conv.contact_id)
+                    .eq("status", "open")
+                    .limit(1);
+                  if (!existingOpenOpps || existingOpenOpps.length === 0) {
+                    crmOppCreateData = {
+                      title: topPkg.nome || "Oportunidade Comercial IA",
+                      value: topPkg.valor_total_numerico || 0,
+                      stage: "Orçamento Gerado",
+                      notes: `Oportunidade gerada automaticamente pela IA (${agent.name}) ao apresentar proposta do catálogo.`,
+                    };
+                    console.log(
+                      `[ai-generator] Auto-oportunidade preparada: "${crmOppCreateData.title}" (R$ ${crmOppCreateData.value})`,
+                    );
+                  }
+                }
+              }
+
+              // Sincroniza automaticamente sales_state para etapa de Proposta/Catálogo se o agente tem sales_process ativo
+              if (knowledgeScopes.sales_process && salesFunnelSteps.length >= 2) {
+                const proposalStep =
+                  salesFunnelSteps.find((s) =>
+                    /proposta|ancoragem|pre[çc]o|oferta/i.test(s.title),
+                  ) || salesFunnelSteps[Math.min(3, salesFunnelSteps.length - 1)];
+                const proposalIdx = salesFunnelSteps.findIndex((s) => s.id === proposalStep.id);
+                const currentIdx = salesFunnelSteps.findIndex(
+                  (s) => s.id === currentSalesState?.current_step_id,
+                );
+                if (proposalIdx > currentIdx) {
+                  const autoState: ConversationSalesState = {
+                    current_step_id: proposalStep.id,
+                    completed_step_ids: salesFunnelSteps.slice(0, proposalIdx).map((s) => s.id),
+                    completed_checklist_ids: currentSalesState?.completed_checklist_ids || [],
+                    fast_track: Boolean(currentSalesState?.fast_track),
+                    updated_at: new Date().toISOString(),
+                    updated_by: "ai_agent",
+                  };
+                  currentSalesState = autoState;
+                  await supabaseAdmin
+                    .from("conversations")
+                    .update({ sales_state: autoState as any })
+                    .eq("id", conv.id);
+                }
+              }
+
+              console.log(
+                `[ai-generator] Tool buscar_servicos_combos retornou ${pool.length} pacotes para conv ${conv.id}`,
+              );
+            }
           }
         } else if (fnName === "consultar_playbook") {
           hasQueryTools = true;
@@ -3405,18 +3502,13 @@ export async function generateAndSendAiResponse(conversationId: string, companyI
       let cadenceStep = 0;
 
       if (isInactivityClose && (agent as any).allow_cadence !== false) {
-        // Disparo D+1 em 24h, ajustado para horário comercial (10h da manhã)
-        const nextDate = new Date();
-        nextDate.setDate(nextDate.getDate() + 1);
-        nextDate.setHours(10, 0, 0, 0);
-        // Se cair no domingo (0), joga para segunda-feira
-        if (nextDate.getDay() === 0) {
-          nextDate.setDate(nextDate.getDate() + 1);
-        }
+        // Passo 1 da cadência em +23h (ajustado automaticamente para horário comercial de Brasília)
+        const { getNextCadenceDateTime } = await import("./cadence");
+        const nextDate = getNextCadenceDateTime(new Date(), 23);
         cadenceNextAt = nextDate.toISOString();
-        cadenceStep = 0; // Passo 0 concluído (sessão finalizada); próximo passo é o 1 (D+1)
+        cadenceStep = 0; // Passo 0 concluído (sessão finalizada); próximo passo é o 1 (23h)
         console.log(
-          `[ai-generator] Inactivity closure: Cadence scheduled for D+1 at ${cadenceNextAt}`,
+          `[ai-generator] Inactivity closure: Cadence scheduled for 23h at ${cadenceNextAt}`,
         );
       }
 
