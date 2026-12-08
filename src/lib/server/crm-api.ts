@@ -37,6 +37,47 @@ function normalizeBrazilPhone(raw: string): string {
   return digits;
 }
 
+function buildPhoneLookupVariants(raw: string): string[] {
+  const normalized = normalizeBrazilPhone(raw);
+  if (!normalized) return [];
+  const base = [normalized, ...getPhoneVariants(normalized)].filter(Boolean);
+  const withoutDdi = base
+    .filter((v) => v.startsWith("55") && v.length >= 12)
+    .map((v) => v.slice(2));
+  return Array.from(new Set([...base, ...withoutDdi]));
+}
+
+/**
+ * Busca a conversa mais recente do contato para vincular automaticamente ao card.
+ * Prioridade: WhatsApp na mesma unidade → WhatsApp mais recente → qualquer canal mais recente.
+ */
+async function resolveLatestConversationId({
+  contactId,
+  unitId,
+}: {
+  contactId: string;
+  unitId: string | null;
+}): Promise<string | null> {
+  const { data: convs } = await supabaseAdmin
+    .from("conversations")
+    .select("id, channel, unit_id, last_message_at")
+    .eq("contact_id", contactId)
+    .order("last_message_at", { ascending: false })
+    .limit(10);
+
+  if (!convs || convs.length === 0) return null;
+
+  if (unitId) {
+    const waSameUnit = convs.find((c) => c.channel === "whatsapp" && c.unit_id === unitId);
+    if (waSameUnit) return waSameUnit.id;
+  }
+
+  const anyWa = convs.find((c) => c.channel === "whatsapp");
+  if (anyWa) return anyWa.id;
+
+  return convs[0].id;
+}
+
 type CrmAuthContext = {
   companyId: string;
   unitId: string | null;
@@ -278,9 +319,7 @@ async function resolveOrCreateContact({
     );
   }
 
-  const variants = Array.from(
-    new Set([normalizedPhone, ...getPhoneVariants(normalizedPhone)].filter(Boolean)),
-  );
+  const variants = buildPhoneLookupVariants(normalizedPhone);
 
   const { data: foundContacts } = await supabaseAdmin
     .from("contacts")
@@ -401,10 +440,10 @@ async function handleListOpportunities(companyId: string, url: URL): Promise<Res
 
   let contactIdsFilter: string[] | null = null;
   if (phone && !contactId) {
-    const normalized = normalizeBrazilPhone(phone);
-    const variants = Array.from(
-      new Set([normalized, ...getPhoneVariants(normalized)].filter(Boolean)),
-    );
+    const variants = buildPhoneLookupVariants(phone);
+    if (variants.length === 0) {
+      return jsonResponse({ success: true, total: 0, opportunities: [] });
+    }
     const { data: cts } = await supabaseAdmin
       .from("contacts")
       .select("id")
@@ -489,6 +528,12 @@ async function handleCreateOpportunity(
     });
 
     const finalUnitId = resolvedUnitId || contact.unit_id || null;
+    const resolvedConversationId =
+      body.conversation_id ||
+      (await resolveLatestConversationId({
+        contactId: contact.id,
+        unitId: finalUnitId,
+      }));
     const numericValue =
       body.value !== undefined && body.value !== null && !Number.isNaN(Number(body.value))
         ? Number(body.value)
@@ -506,7 +551,9 @@ async function handleCreateOpportunity(
       if (stageIds.length > 0) {
         const { data: existingOpp } = await (supabaseAdmin as any)
           .from("opportunities")
-          .select("id, title, value, status, stage_id, notes, unit_id, contact_id, created_at")
+          .select(
+            "id, title, value, status, stage_id, notes, unit_id, contact_id, conversation_id, created_at",
+          )
           .eq("company_id", auth.companyId)
           .eq("contact_id", contact.id)
           .eq("status", "open")
@@ -525,6 +572,9 @@ async function handleCreateOpportunity(
             if (body.value !== undefined) updates.value = numericValue;
             if (body.notes !== undefined) updates.notes = body.notes;
             if (finalUnitId) updates.unit_id = finalUnitId;
+            if (resolvedConversationId && !existingOpp.conversation_id) {
+              updates.conversation_id = resolvedConversationId;
+            }
 
             const { data: updatedOpp, error: updErr } = await (supabaseAdmin as any)
               .from("opportunities")
@@ -584,7 +634,7 @@ async function handleCreateOpportunity(
         notes: body.notes ? String(body.notes) : null,
         owner_id: body.owner_id || null,
         expected_close_date: body.expected_close_date || null,
-        conversation_id: body.conversation_id || null,
+        conversation_id: resolvedConversationId,
         stage_entered_at: nowIso,
       })
       .select("*")
