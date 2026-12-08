@@ -12,6 +12,7 @@ import {
   Copy,
   Check,
   Code2,
+  X,
 } from "lucide-react";
 import { DragDropContext, Droppable, Draggable } from "@hello-pangea/dnd";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -241,6 +242,8 @@ function PipelineStagesManager({ pipeline }: { pipeline: { id: string; name: str
   const [apiDialogOpen, setApiDialogOpen] = useState(false);
   const [apiStageId, setApiStageId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [editingStageId, setEditingStageId] = useState<string | null>(null);
+  const [editingStageName, setEditingStageName] = useState("");
 
   const copyText = (text: string, label: string, key?: string) => {
     navigator.clipboard.writeText(text);
@@ -344,6 +347,25 @@ function PipelineStagesManager({ pipeline }: { pipeline: { id: string; name: str
       if (error) throw error;
     },
     onSuccess: () => qc.invalidateQueries({ queryKey: ["pipeline-stages", pipeline.id] }),
+  });
+
+  const updateStageName = useMutation({
+    mutationFn: async ({ id, name }: { id: string; name: string }) => {
+      const trimmed = name.trim();
+      if (!trimmed) throw new Error("O nome da etapa não pode ficar vazio.");
+      const { error } = await supabase
+        .from("pipeline_stages")
+        .update({ name: trimmed })
+        .eq("id", id);
+      if (error) throw error;
+    },
+    onSuccess: () => {
+      toast.success("Nome da etapa atualizado!");
+      setEditingStageId(null);
+      setEditingStageName("");
+      qc.invalidateQueries({ queryKey: ["pipeline-stages"] });
+    },
+    onError: (e) => toast.error("Erro ao renomear etapa", { description: (e as Error).message }),
   });
 
   const updateStageMetaEvent = useMutation({
@@ -524,7 +546,80 @@ function PipelineStagesManager({ pipeline }: { pipeline: { id: string; name: str
                             </div>
 
                             <div className="flex-1 min-w-0">
-                              <div className="font-medium text-sm truncate">{stage.name}</div>
+                              {editingStageId === stage.id ? (
+                                <div className="flex items-center gap-1.5">
+                                  <Input
+                                    value={editingStageName}
+                                    onChange={(e) => setEditingStageName(e.target.value)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === "Enter" && editingStageName.trim()) {
+                                        updateStageName.mutate({
+                                          id: stage.id,
+                                          name: editingStageName,
+                                        });
+                                      } else if (e.key === "Escape") {
+                                        setEditingStageId(null);
+                                        setEditingStageName("");
+                                      }
+                                    }}
+                                    className="h-7 text-sm max-w-[240px]"
+                                    autoFocus
+                                  />
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="icon"
+                                    className="h-7 w-7 text-emerald-600 hover:text-emerald-700 hover:bg-emerald-500/10 shrink-0"
+                                    disabled={!editingStageName.trim() || updateStageName.isPending}
+                                    onClick={() =>
+                                      updateStageName.mutate({
+                                        id: stage.id,
+                                        name: editingStageName,
+                                      })
+                                    }
+                                    title="Salvar nome"
+                                  >
+                                    <Check className="h-3.5 w-3.5" />
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="icon"
+                                    className="h-7 w-7 text-muted-foreground hover:text-foreground shrink-0"
+                                    onClick={() => {
+                                      setEditingStageId(null);
+                                      setEditingStageName("");
+                                    }}
+                                    title="Cancelar"
+                                  >
+                                    <X className="h-3.5 w-3.5" />
+                                  </Button>
+                                </div>
+                              ) : (
+                                <div className="flex items-center gap-1.5 group/name">
+                                  <div
+                                    className="font-medium text-sm truncate cursor-pointer"
+                                    onDoubleClick={() => {
+                                      setEditingStageId(stage.id);
+                                      setEditingStageName(stage.name);
+                                    }}
+                                    title="Clique duplo ou no lápis para editar o nome"
+                                  >
+                                    {stage.name}
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingStageId(stage.id);
+                                      setEditingStageName(stage.name);
+                                    }}
+                                    className="p-1 rounded text-muted-foreground hover:text-foreground hover:bg-muted transition-colors cursor-pointer shrink-0"
+                                    title="Editar nome da etapa"
+                                  >
+                                    <Edit2 className="h-3 w-3" />
+                                  </button>
+                                </div>
+                              )}
                               <div className="flex items-center gap-1.5 mt-0.5">
                                 <button
                                   type="button"
@@ -543,21 +638,6 @@ function PipelineStagesManager({ pipeline }: { pipeline: { id: string; name: str
                                 </button>
                               </div>
                             </div>
-
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="sm"
-                              className="h-8 px-2 gap-1 text-xs text-muted-foreground hover:text-primary shrink-0 cursor-pointer"
-                              onClick={() => {
-                                setApiStageId(stage.id);
-                                setApiDialogOpen(true);
-                              }}
-                              title="Ver exemplo de API para criar card nesta etapa"
-                            >
-                              <Code2 className="h-3.5 w-3.5" />
-                              <span className="hidden md:inline">API</span>
-                            </Button>
 
                             <div className="flex items-center gap-1.5 shrink-0">
                               <span className="text-[11px] text-muted-foreground hidden sm:inline">
