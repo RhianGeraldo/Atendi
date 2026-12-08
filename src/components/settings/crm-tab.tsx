@@ -1,7 +1,18 @@
 import { useState, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Plus, Trash2, Edit2, GripVertical, Settings2, CheckSquare, Clock } from "lucide-react";
+import {
+  Plus,
+  Trash2,
+  Edit2,
+  GripVertical,
+  Settings2,
+  CheckSquare,
+  Clock,
+  Copy,
+  Check,
+  Code2,
+} from "lucide-react";
 import { DragDropContext, Droppable, Draggable } from "@hello-pangea/dnd";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -27,6 +38,13 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/lib/auth-context";
 import { useUnit } from "@/lib/unit-context";
@@ -106,8 +124,8 @@ export function CrmTab() {
     <div className="space-y-6">
       <Card>
         <CardHeader>
-          <CardTitle>Gestão de Funis (Pipelines)</CardTitle>
-          <CardDescription>Crie e gerencie os funis de vendas da sua empresa.</CardDescription>
+          <CardTitle>Gestão de Funis do CRM (Pipelines)</CardTitle>
+          <CardDescription>Crie e gerencie os funis do CRM da sua empresa.</CardDescription>
         </CardHeader>
         <CardContent>
           <div className="flex items-end gap-3 mb-6">
@@ -175,7 +193,7 @@ export function CrmTab() {
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Excluir Funil de Vendas?</AlertDialogTitle>
+            <AlertDialogTitle>Excluir Funil do CRM?</AlertDialogTitle>
             <AlertDialogDescription>
               Tem certeza que deseja excluir o funil <strong>{deletingPipeline?.name}</strong> e
               todas as etapas vinculadas? Esta ação não pode ser desfeita.
@@ -220,6 +238,18 @@ function PipelineStagesManager({ pipeline }: { pipeline: { id: string; name: str
     sla_minutes?: number | null;
     sla_warning_pct?: number | null;
   } | null>(null);
+  const [apiDialogOpen, setApiDialogOpen] = useState(false);
+  const [apiStageId, setApiStageId] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const copyText = (text: string, label: string, key?: string) => {
+    navigator.clipboard.writeText(text);
+    toast.success(`${label} copiado!`);
+    if (key) {
+      setCopiedId(key);
+      setTimeout(() => setCopiedId((curr) => (curr === key ? null : curr)), 1800);
+    }
+  };
 
   // We need a fallback unit_id if selectedUnitId is null, because the original table requires it.
   const { data: fallbackUnit } = useQuery({
@@ -367,14 +397,45 @@ function PipelineStagesManager({ pipeline }: { pipeline: { id: string; name: str
 
   return (
     <Card>
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2">
-          <Settings2 className="h-5 w-5" />
-          Etapas: {pipeline.name}
-        </CardTitle>
-        <CardDescription>
-          Gerencie as colunas do seu quadro Kanban. Arraste as etapas para reordenar.
-        </CardDescription>
+      <CardHeader className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+        <div className="space-y-1.5">
+          <CardTitle className="flex items-center gap-2">
+            <Settings2 className="h-5 w-5" />
+            Etapas: {pipeline.name}
+          </CardTitle>
+          <CardDescription>
+            Gerencie as colunas do seu quadro Kanban. Arraste as etapas para reordenar.
+          </CardDescription>
+          <div className="flex items-center gap-1.5 pt-0.5">
+            <span className="text-[11px] text-muted-foreground">ID do Funil:</span>
+            <button
+              type="button"
+              onClick={() => copyText(pipeline.id, "ID do funil", `pipeline-${pipeline.id}`)}
+              className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-muted/70 hover:bg-muted border text-[11px] font-mono text-foreground transition-colors cursor-pointer"
+              title="Clique para copiar o pipeline_id"
+            >
+              <span>{pipeline.id}</span>
+              {copiedId === `pipeline-${pipeline.id}` ? (
+                <Check className="h-3 w-3 text-emerald-500" />
+              ) : (
+                <Copy className="h-3 w-3 text-muted-foreground" />
+              )}
+            </button>
+          </div>
+        </div>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="gap-1.5 shrink-0 cursor-pointer"
+          onClick={() => {
+            setApiStageId(stages?.[0]?.id || null);
+            setApiDialogOpen(true);
+          }}
+        >
+          <Code2 className="h-4 w-4 text-primary" />
+          <span>Integração API</span>
+        </Button>
       </CardHeader>
       <CardContent className="space-y-6">
         <div className="flex items-end gap-3">
@@ -462,7 +523,41 @@ function PipelineStagesManager({ pipeline }: { pipeline: { id: string; name: str
                               />
                             </div>
 
-                            <div className="flex-1 font-medium text-sm">{stage.name}</div>
+                            <div className="flex-1 min-w-0">
+                              <div className="font-medium text-sm truncate">{stage.name}</div>
+                              <div className="flex items-center gap-1.5 mt-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    copyText(stage.id, `ID da etapa "${stage.name}"`, `stage-${stage.id}`)
+                                  }
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-background/80 hover:bg-background border text-[10px] font-mono text-muted-foreground hover:text-foreground transition-colors cursor-pointer max-w-full"
+                                  title="Clique para copiar o stage_id"
+                                >
+                                  <span className="truncate">ID: {stage.id}</span>
+                                  {copiedId === `stage-${stage.id}` ? (
+                                    <Check className="h-2.5 w-2.5 text-emerald-500 shrink-0" />
+                                  ) : (
+                                    <Copy className="h-2.5 w-2.5 shrink-0" />
+                                  )}
+                                </button>
+                              </div>
+                            </div>
+
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              className="h-8 px-2 gap-1 text-xs text-muted-foreground hover:text-primary shrink-0 cursor-pointer"
+                              onClick={() => {
+                                setApiStageId(stage.id);
+                                setApiDialogOpen(true);
+                              }}
+                              title="Ver exemplo de API para criar card nesta etapa"
+                            >
+                              <Code2 className="h-3.5 w-3.5" />
+                              <span className="hidden md:inline">API</span>
+                            </Button>
 
                             <div className="flex items-center gap-1.5 shrink-0">
                               <span className="text-[11px] text-muted-foreground hidden sm:inline">
@@ -577,6 +672,208 @@ function PipelineStagesManager({ pipeline }: { pipeline: { id: string; name: str
         open={!!managingSlaStage}
         onOpenChange={(open) => !open && setManagingSlaStage(null)}
       />
+
+      <Dialog open={apiDialogOpen} onOpenChange={setApiDialogOpen}>
+        <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Code2 className="h-5 w-5 text-primary" />
+              Integração API — Criar Cards no CRM
+            </DialogTitle>
+            <DialogDescription>
+              Use os IDs abaixo para criar cards diretamente neste funil e etapa a partir de outro
+              sistema (ERP, n8n, Make, Webhook, etc.).
+            </DialogDescription>
+          </DialogHeader>
+
+          {(() => {
+            const origin =
+              typeof window !== "undefined" ? window.location.origin : "https://seu-dominio";
+            const endpointUrl = `${origin}/api/crm/cards`;
+            const activeStage =
+              stages?.find((s) => s.id === apiStageId) || stages?.[0] || null;
+            const samplePayload = {
+              pipeline_id: pipeline.id,
+              ...(activeStage ? { stage_id: activeStage.id } : {}),
+              title: "Novo Lead - Maria Silva",
+              value: 500,
+              notes: "Enviado via integração externa",
+              avoid_duplicate: true,
+              contact: {
+                name: "Maria Silva",
+                phone: "27999990000",
+                email: "maria@exemplo.com",
+                source: "Integração Externa",
+                tags: ["api"],
+              },
+            };
+            const payloadJson = JSON.stringify(samplePayload, null, 2);
+            const curlSnippet = `curl -X POST "${endpointUrl}" \\\n  -H "Authorization: Bearer SUA_CHAVE_API" \\\n  -H "Content-Type: application/json" \\\n  -d '${payloadJson}'`;
+
+            return (
+              <div className="space-y-4 text-sm">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-muted-foreground">
+                      Funil (pipeline_id)
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <Input value={pipeline.id} readOnly className="h-8 font-mono text-xs" />
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="icon"
+                        className="h-8 w-8 shrink-0"
+                        onClick={() => copyText(pipeline.id, "pipeline_id", "modal-pipe")}
+                      >
+                        {copiedId === "modal-pipe" ? (
+                          <Check className="h-3.5 w-3.5 text-emerald-500" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                      </Button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-muted-foreground">
+                      Etapa de destino (stage_id)
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <Select
+                        value={activeStage?.id || ""}
+                        onValueChange={(val) => setApiStageId(val)}
+                      >
+                        <SelectTrigger className="h-8 text-xs">
+                          <SelectValue placeholder="Selecione uma etapa" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {stages?.map((s) => (
+                            <SelectItem key={s.id} value={s.id}>
+                              {s.name}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      {activeStage && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="icon"
+                          className="h-8 w-8 shrink-0"
+                          onClick={() => copyText(activeStage.id, "stage_id", "modal-stage")}
+                          title="Copiar stage_id"
+                        >
+                          {copiedId === "modal-stage" ? (
+                            <Check className="h-3.5 w-3.5 text-emerald-500" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5" />
+                          )}
+                        </Button>
+                      )}
+                    </div>
+                    {activeStage && (
+                      <p className="text-[11px] font-mono text-muted-foreground truncate">
+                        {activeStage.id}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-muted-foreground">
+                    Endpoint (POST)
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <Input value={endpointUrl} readOnly className="h-8 font-mono text-xs" />
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-8 gap-1 shrink-0 text-xs"
+                      onClick={() => copyText(endpointUrl, "URL do endpoint", "modal-url")}
+                    >
+                      {copiedId === "modal-url" ? (
+                        <Check className="h-3.5 w-3.5 text-emerald-500" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                      Copiar
+                    </Button>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-medium text-muted-foreground">
+                      Corpo JSON (pronto para usar)
+                    </label>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-7 gap-1 text-xs"
+                      onClick={() => copyText(payloadJson, "JSON", "modal-json")}
+                    >
+                      {copiedId === "modal-json" ? (
+                        <Check className="h-3 w-3 text-emerald-500" />
+                      ) : (
+                        <Copy className="h-3 w-3" />
+                      )}
+                      Copiar JSON
+                    </Button>
+                  </div>
+                  <pre className="p-3 rounded-md bg-muted/60 border text-xs font-mono overflow-x-auto leading-relaxed">
+                    {payloadJson}
+                  </pre>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-medium text-muted-foreground">
+                      Exemplo cURL
+                    </label>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-7 gap-1 text-xs"
+                      onClick={() => copyText(curlSnippet, "Comando cURL", "modal-curl")}
+                    >
+                      {copiedId === "modal-curl" ? (
+                        <Check className="h-3 w-3 text-emerald-500" />
+                      ) : (
+                        <Copy className="h-3 w-3" />
+                      )}
+                      Copiar cURL
+                    </Button>
+                  </div>
+                  <pre className="p-3 rounded-md bg-muted/60 border text-[11px] font-mono overflow-x-auto leading-relaxed">
+                    {curlSnippet}
+                  </pre>
+                </div>
+
+                <div className="rounded-md bg-primary/5 border border-primary/20 p-3 text-xs text-muted-foreground space-y-1">
+                  <p className="font-medium text-foreground">Autenticação</p>
+                  <p>
+                    Gere sua chave em <strong>Configurações → API / MCP</strong> e envie no header{" "}
+                    <code className="px-1 py-0.5 rounded bg-muted font-mono">
+                      Authorization: Bearer atendi_mcp_live_...
+                    </code>{" "}
+                    ou{" "}
+                    <code className="px-1 py-0.5 rounded bg-muted font-mono">x-api-key</code>. Para
+                    listar todos os funis e etapas via API, use{" "}
+                    <code className="px-1 py-0.5 rounded bg-muted font-mono">
+                      GET /api/crm/pipelines
+                    </code>
+                    .
+                  </p>
+                </div>
+              </div>
+            );
+          })()}
+        </DialogContent>
+      </Dialog>
     </Card>
   );
 }
