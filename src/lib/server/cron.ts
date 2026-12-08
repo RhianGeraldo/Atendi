@@ -160,6 +160,15 @@ export async function runCronFollowUps(): Promise<Response> {
 
       if (!agent || !agent.allow_followup) continue;
 
+      // Se já existe uma mensagem futura agendada (pendente) para esta conversa, não disparar follow-up
+      const { data: pendingSched } = await supabaseAdmin
+        .from("scheduled_messages")
+        .select("id")
+        .eq("conversation_id", conv.id)
+        .eq("status", "pending")
+        .limit(1);
+      if (pendingSched && pendingSched.length > 0) continue;
+
       const timeoutMs = (agent.followup_interval_minutes || 15) * 60 * 1000;
       const maxAttempts = agent.followup_max_attempts || 2;
 
@@ -286,7 +295,7 @@ export async function runCronFollowUps(): Promise<Response> {
 
         if (systemInstruction) {
           console.log(
-            `[cron] Triggering ${systemInstruction} for conversation ${conv.id} (count=${currentCount}, timeSinceClient=${Math.round(timeSinceClientMsg / 60000)}min)`,
+            `[cron] Triggering ${systemInstruction} for conversation ${conv.id} (count=${currentCount}, timeSinceInactivity=${Math.round(timeSinceInactivity / 60000)}min)`,
           );
 
           // Insert the invisible system message

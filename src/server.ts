@@ -15,6 +15,7 @@ type ServerEntry = {
 import { handleEvogoWebhook } from "./lib/server/evogo-webhook";
 import { handleWavoipWebhook } from "./lib/server/wavoip-webhook";
 import { handleCronFollowUps, runCronFollowUps } from "./lib/server/cron";
+import { runWithRequestContext } from "./lib/server/ai-queue";
 
 // Auto-trigger cron jobs every 1 minute while server is running.
 // Só em produção: o `npm run dev` usa o banco de produção e mandaria follow-ups reais para
@@ -68,13 +69,14 @@ async function normalizeCatastrophicSsrResponse(response: Response): Promise<Res
 
 export default {
   async fetch(request: Request, env: unknown, ctx: unknown) {
-    try {
-      if (ctx) {
-        (request as any).ctx = ctx;
-        if (typeof (ctx as any).waitUntil === "function") {
-          (request as any).waitUntil = (promise: Promise<unknown>) => (ctx as any).waitUntil(promise);
-        }
+    if (ctx) {
+      (request as any).ctx = ctx;
+      if (typeof (ctx as any).waitUntil === "function") {
+        (request as any).waitUntil = (promise: Promise<unknown>) => (ctx as any).waitUntil(promise);
       }
+    }
+    return runWithRequestContext(request, async () => {
+    try {
       const url = new URL(request.url);
       
       // API de Tickets / SAC e Integrações Externas
@@ -246,5 +248,6 @@ export default {
         headers: { "content-type": "text/html; charset=utf-8" },
       });
     }
+    });
   },
 };

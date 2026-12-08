@@ -1,47 +1,74 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { generateAndSendAiResponse } from "./ai-generator";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 
 // Janela de silêncio de 2 segundos para agrupar mensagens consecutivas do cliente
 const BUFFER_MS = 2000;
 
+const requestContextStorage = new AsyncLocalStorage<Request>();
+
+/**
+ * Executa um handler HTTP mantendo a referência ao `Request` (e seu `ctx.waitUntil`)
+ * acessível via AsyncLocalStorage para qualquer `dispatchBackgroundTask` / `scheduleAiMessage`
+ * disparado durante a requisição — mesmo em funções que não recebem `request` como parâmetro
+ * (ex.: webhooks EvoGo, Stevo, Instagram, Messenger e server functions).
+ */
+export function runWithRequestContext<T>(request: Request, fn: () => T): T {
+  return requestContextStorage.run(request, fn);
+}
+
 /**
  * Despacha uma tarefa assíncrona em background.
- * No Vercel/Nitro, registra em `waitUntil` para garantir que a função
- * continue executando mesmo após a resposta HTTP 200 ter sido enviada à Meta/provedor.
- * Em Node local ou VPS, anexa tratamento de erro no event loop.
+ * No Vercel/Nitro, registra em `waitUntil` (via request explícito, AsyncLocalStorage
+ * ou contexto nativo `@vercel/request-context`) para impedir que a lambda seja congelada
+ * após o retorno HTTP 200 — evitando atrasos de minutos nas respostas da IA.
  */
 export function dispatchBackgroundTask(promise: Promise<unknown>, request?: Request | null) {
+  const safePromise = promise.catch((err) => {
+    console.error("[ai-queue] Erro não tratado em background:", err);
+  });
+
   try {
-    const ctx = (request as any)?.ctx;
+    const activeRequest = request || requestContextStorage.getStore();
+
+    const ctx = (activeRequest as any)?.ctx;
     if (ctx && typeof ctx.waitUntil === "function") {
-      ctx.waitUntil(promise);
+      ctx.waitUntil(safePromise);
       return;
     }
 
-    const vercelCtx = (request as any)?.runtime?.vercel?.context;
+    const vercelCtx = (activeRequest as any)?.runtime?.vercel?.context;
     if (vercelCtx && typeof vercelCtx.waitUntil === "function") {
-      vercelCtx.waitUntil(promise);
+      vercelCtx.waitUntil(safePromise);
       return;
     }
 
-    if (request && typeof (request as any).waitUntil === "function") {
-      (request as any).waitUntil(promise);
+    if (activeRequest && typeof (activeRequest as any).waitUntil === "function") {
+      (activeRequest as any).waitUntil(safePromise);
+      return;
+    }
+
+    // Hook nativo do Vercel Functions (equivalente a `import { waitUntil } from "@vercel/functions"`)
+    const vercelReqCtx = (globalThis as any)?.[Symbol.for("@vercel/request-context")]?.get?.();
+    if (vercelReqCtx && typeof vercelReqCtx.waitUntil === "function") {
+      vercelReqCtx.waitUntil(safePromise);
       return;
     }
 
     const globalWaitUntil = (globalThis as any)?.__wait_until__;
     if (typeof globalWaitUntil === "function") {
-      globalWaitUntil(promise);
+      globalWaitUntil(safePromise);
       return;
+    }
+
+    if (process.env.VERCEL) {
+      console.warn(
+        "[ai-queue] Nenhum waitUntil disponível na Vercel — tarefa em background pode ser congelada após HTTP 200.",
+      );
     }
   } catch (e) {
     console.warn("[ai-queue] Erro ao registrar waitUntil:", e);
   }
-
-  // Fallback para Node puro / dev: anexa catch para evitar unhandled rejection
-  promise.catch((err) => {
-    console.error("[ai-queue] Erro não tratado em background:", err);
-  });
 }
 
 /**

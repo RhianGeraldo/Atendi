@@ -1640,6 +1640,42 @@ function ConversationsPage() {
             }
           },
         )
+        .on(
+          "postgres_changes",
+          { event: "UPDATE", schema: "public", table: "contacts" },
+          (payload) => {
+            const updatedContact = payload.new as any;
+            if (!updatedContact?.id) return;
+
+            qc.setQueriesData({ queryKey: ["conversations"] }, (oldData: any) => {
+              if (!oldData?.pages) return oldData;
+              let changed = false;
+              const newPages = oldData.pages.map((page: any) => {
+                if (!page?.rows) return page;
+                let pageChanged = false;
+                const newRows = page.rows.map((c: any) => {
+                  const cid = c.contact_id || c.contacts?.id;
+                  if (cid !== updatedContact.id) return c;
+                  pageChanged = true;
+                  changed = true;
+                  return {
+                    ...c,
+                    contacts: {
+                      ...(c.contacts || {}),
+                      name: updatedContact.name ?? c.contacts?.name,
+                      phone: updatedContact.phone ?? c.contacts?.phone,
+                      profile_picture_url:
+                        updatedContact.profile_picture_url ?? c.contacts?.profile_picture_url,
+                      tags: updatedContact.tags ?? c.contacts?.tags,
+                    },
+                  };
+                });
+                return pageChanged ? { ...page, rows: newRows } : page;
+              });
+              return changed ? { ...oldData, pages: newPages } : oldData;
+            });
+          },
+        )
         .on("postgres_changes", { event: "*", schema: "public", table: "messages" }, (payload) => {
           if (payload.eventType === "INSERT") {
             const newMsg = payload.new as any;

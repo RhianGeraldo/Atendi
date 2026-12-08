@@ -710,7 +710,7 @@ export async function generateAndSendAiResponse(conversationId: string, companyI
     // 4. Histórico recente de mensagens (18 mensagens para manter o foco e evitar perda de contexto)
     const { data: messages } = await supabaseAdmin
       .from("messages")
-      .select("content, sender_type, created_at, media_type, transcription")
+      .select("content, sender_type, created_at, media_type, transcription, metadata")
       .eq("conversation_id", conversationId)
       .order("created_at", { ascending: false })
       .limit(18);
@@ -901,6 +901,26 @@ export async function generateAndSendAiResponse(conversationId: string, companyI
     const channelRaw = ((conv as any).channel as string) || "whatsapp";
     const currentChannel = channelNameMap[channelRaw] || channelRaw;
 
+    // Extrai contexto do anúncio de origem (Click-to-WhatsApp / Instagram Ad) se houver nas mensagens
+    let adOriginContext: string | null = null;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m: any = messages[i];
+      if (m.sender_type !== "contact" || !m.metadata || typeof m.metadata !== "object") continue;
+      const ad = m.metadata.externalAdReply || m.metadata.referral;
+      if (ad && (ad.title || ad.headline || ad.body)) {
+        const adTitle = String(ad.title || ad.headline || "").trim();
+        const adBody = String(ad.body || "").trim();
+        const parts = [
+          adTitle ? `Título: ${adTitle}` : null,
+          adBody ? `Texto do anúncio: ${adBody}` : null,
+        ].filter(Boolean);
+        if (parts.length > 0) {
+          adOriginContext = `ANÚNCIO DE ORIGEM DO CLIENTE (LEIA COM ATENÇÃO — CONDIÇÃO EXATA DO ANÚNCIO; "12x" significa 12 parcelas, NUNCA 12 sessões):\n${parts.join("\n")}`;
+          break;
+        }
+      }
+    }
+
     const contextHeader = [
       `=== CONTEXTO DO ATENDIMENTO ATUAL (DADOS AUTORITATIVOS DO SISTEMA) ===`,
       `DATA E HORA ATUAL: ${spNowStr} (Horário de Brasília - America/Sao_Paulo)`,
@@ -917,6 +937,7 @@ export async function generateAndSendAiResponse(conversationId: string, companyI
       channelRaw === "instagram" && (conv.contacts as any)?.instagram_username
         ? `PERFIL DO INSTAGRAM: @${(conv.contacts as any).instagram_username.replace(/^@/, "")}`
         : null,
+      adOriginContext,
       hasSpecificUnit
         ? unitData?.address
           ? `ENDEREÇO DA UNIDADE: ${unitData.address}`
@@ -1352,19 +1373,19 @@ export async function generateAndSendAiResponse(conversationId: string, companyI
       function: {
         name: "agendar_mensagem",
         description:
-          "Agenda uma mensagem para ser enviada automaticamente ao cliente no WhatsApp em uma data e horário futuros (ex: cliente pediu retorno amanhã às 10h, ou na próxima segunda-feira). Ferramenta de agendamento automático.",
+          "PROATIVO E OBRIGATÓRIO: Agenda uma mensagem para ser enviada automaticamente ao cliente no WhatsApp em uma data e horário futuros. Acione SEMPRE que o cliente disser que vai falar amanhã, mais tarde, outro dia, depois do trabalho ou na próxima semana (ex.: 'posso entrar em contato amanhã?', 'amanhã eu vejo', 'depois te chamo'). Se o cliente não especificar a hora, agende para amanhã às 09:00 e avise gentilmente que você já vai mandar um oi por aqui no horário combinado para facilitar.",
         parameters: {
           type: "object",
           properties: {
             texto: {
               type: "string",
               description:
-                "Texto amigável, curto e natural que será enviado ao cliente no WhatsApp no horário agendado.",
+                "Texto amigável, curto e natural que será enviado ao cliente no WhatsApp no horário agendado (usando a saudação correta do horário agendado, ex: 'Bom dia, [Nome]! 😊 ...').",
             },
             data_hora: {
               type: "string",
               description:
-                "Data e horário do envio futuro (ex: 'amanhã às 10:00', 'em 2 dias às 14:00', '2026-11-10 09:30', 'segunda-feira às 11:00').",
+                "Data e horário do envio futuro (ex: 'amanhã às 09:00', 'amanhã às 10:00', 'em 2 dias às 14:00', '2026-12-08 09:00', 'segunda-feira às 09:00').",
             },
             motivo: {
               type: "string",
@@ -2008,6 +2029,23 @@ export async function generateAndSendAiResponse(conversationId: string, companyI
       const igUsername = (conv.contacts as any)?.instagram_username || null;
       if (cleanName.length >= 2 && !isPlaceholderOrUsername(cleanName, igUsername)) {
         await supabaseAdmin.from("contacts").update({ name: cleanName }).eq("id", conv.contact_id);
+
+        // Atualiza também o título de oportunidades abertas que ainda estão com o número/telefone
+        const { data: openOpps } = await supabaseAdmin
+          .from("opportunities")
+          .select("id, title")
+          .eq("contact_id", conv.contact_id)
+          .eq("status", "open");
+
+        for (const opp of openOpps || []) {
+          const t = String(opp.title || "").trim();
+          if (!t || /^[\d\s()+-]+$/.test(t)) {
+            await supabaseAdmin
+              .from("opportunities")
+              .update({ title: cleanName })
+              .eq("id", opp.id);
+          }
+        }
 
         for (const call of toolCalls) {
           if (call.function?.name === "atualizar_nome_cliente") {
@@ -2999,6 +3037,7 @@ export async function generateAndSendAiResponse(conversationId: string, companyI
     }
 
     // D. Agendar Mensagem Futura
+    let shouldResolveForScheduledReturn = false;
     if (scheduledMessageData && scheduledMessageData.content && scheduledMessageData.dueDate) {
       const parsedDue = parseTaskDueDate(scheduledMessageData.dueDate);
       console.log(
@@ -3030,6 +3069,8 @@ export async function generateAndSendAiResponse(conversationId: string, companyI
           is_internal: true,
           content: `⏰ Mensagem futura agendada pela IA para ${formattedDate}: "${scheduledMessageData.content}"`,
         });
+
+        shouldResolveForScheduledReturn = true;
 
         for (const call of toolCalls) {
           if (call.function?.name === "agendar_mensagem") {
@@ -3560,6 +3601,18 @@ export async function generateAndSendAiResponse(conversationId: string, companyI
           metadata: { by_ai: true, observation: resolveNote, isInactivityClose },
         });
       }
+    } else if (shouldResolveForScheduledReturn) {
+      // G. Retorno agendado: resolve a conversa após enviar a resposta da IA (mantendo ai_active e ai_agent_id)
+      // para não ficar parada em "Em andamento" nem disparar follow-ups antes do horário agendado.
+      await supabaseAdmin
+        .from("conversations")
+        .update({
+          status: "resolved",
+          resolved_at: new Date().toISOString(),
+          ai_followup_count: 0,
+          ai_last_followup_at: null,
+        } as any)
+        .eq("id", conversationId);
     }
   } catch (err) {
     console.error(`[ai-generator] Fatal error:`, err);

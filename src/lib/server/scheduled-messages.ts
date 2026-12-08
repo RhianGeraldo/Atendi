@@ -263,7 +263,7 @@ export async function processScheduledMessages(): Promise<{
         },
       });
 
-      // 3. Atualizar status para 'sent'
+      // 3. Atualizar status para 'sent' e garantir ciclo limpo de follow-up na conversa reaberta
       await supabaseAdmin
         .from("scheduled_messages")
         .update({
@@ -272,6 +272,21 @@ export async function processScheduledMessages(): Promise<{
           updated_at: new Date().toISOString(),
         })
         .eq("id", item.id);
+
+      if (item.conversation_id) {
+        const convReset: Record<string, any> = {
+          ai_followup_count: 0,
+          ai_last_followup_at: null,
+        };
+        if (isFromAgent && item.ai_agent_id) {
+          convReset.ai_active = true;
+          convReset.ai_agent_id = item.ai_agent_id;
+        }
+        await supabaseAdmin
+          .from("conversations")
+          .update(convReset)
+          .eq("id", item.conversation_id);
+      }
 
       sentCount++;
       console.log(`[scheduled-messages] Mensagem agendada ${item.id} enviada com sucesso!`);
