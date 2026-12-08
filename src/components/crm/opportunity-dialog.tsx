@@ -1234,7 +1234,7 @@ export function OpportunityDialog({
                       search={{ pipelineId, opportunityId: opportunity.id }}
                       onClick={() => setOpen(false)}
                       className="h-8 w-8 inline-flex items-center justify-center rounded-md border border-border/60 text-muted-foreground hover:text-primary hover:border-primary/40 hover:bg-primary/10 transition-colors cursor-pointer"
-                      title="Ver no Funil de Vendas"
+                      title="Ver no CRM"
                     >
                       <ExternalLink className="h-4 w-4" />
                     </Link>

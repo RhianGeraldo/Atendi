@@ -11,7 +11,7 @@ export const ALL_MENU_PERMISSIONS: MenuItemPermission[] = [
   { key: "conversations", label: "Atendimentos", description: "Inbox de conversas WhatsApp e Instagram" },
   { key: "calls", label: "Ligações", description: "Softphone e histórico de chamadas de voz" },
   { key: "contacts", label: "Contatos", description: "Gestão da base de contatos de clientes" },
-  { key: "pipeline", label: "Funil de Vendas", description: "Kanban do CRM e gestão de oportunidades" },
+  { key: "pipeline", label: "CRM", description: "Kanban do CRM e gestão de oportunidades" },
   { key: "tasks", label: "Tarefas", description: "Lista de tarefas e acompanhamento de equipe" },
   { key: "tickets", label: "Tickets & Chamados", description: "Central de helpdesk, chamados internos e externos" },
   { key: "radar", label: "Radar de Riscos", description: "Monitoramento de riscos de churn, cancelamentos e incidentes críticos" },

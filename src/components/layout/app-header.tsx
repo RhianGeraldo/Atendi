@@ -36,7 +36,7 @@ const titles: Record<string, string> = {
   "/conversations": "Atendimentos",
   "/calls": "Histórico de Ligações",
   "/contacts": "Contatos",
-  "/pipeline": "Funil de Vendas",
+  "/pipeline": "CRM",
   "/tasks": "Tarefas",
   "/tickets": "Tickets",
   "/radar": "Radar de Riscos",

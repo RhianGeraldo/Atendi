@@ -47,7 +47,7 @@ const items = [
   { key: "conversations", to: "/conversations", label: "Atendimentos", icon: MessageSquare },
   { key: "calls", to: "/calls", label: "Ligações", icon: Phone },
   { key: "contacts", to: "/contacts", label: "Contatos", icon: Users },
-  { key: "pipeline", to: "/pipeline", label: "Funil de Vendas", icon: KanbanSquare },
+  { key: "pipeline", to: "/pipeline", label: "CRM", icon: KanbanSquare },
   { key: "tasks", to: "/tasks", label: "Tarefas", icon: CheckSquare },
   { key: "tickets", to: "/tickets", label: "Tickets", icon: Ticket },
   { key: "radar", to: "/radar", label: "Radar de Riscos", icon: Radar },

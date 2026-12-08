@@ -85,6 +85,12 @@ export default {
         return await handleTicketsApi(request);
       }
 
+      // API REST do CRM (Funis, Etapas e Cards/Oportunidades para integrações externas)
+      if (url.pathname === '/api/crm' || url.pathname.startsWith('/api/crm/')) {
+        const { handleCrmApi } = await import('./lib/server/crm-api');
+        return await handleCrmApi(request);
+      }
+
       // Webhooks padronizados
       if (url.pathname === '/api/webhooks/evogo' && request.method === 'POST') {
         return await handleEvogoWebhook(request);
