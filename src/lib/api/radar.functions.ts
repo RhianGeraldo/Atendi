@@ -257,7 +257,8 @@ export const createTicketFromRadarAlertAction = createServerFn({ method: "POST" 
       .select(
         `
         *,
-        contact:contacts!contact_id(id, name)
+        contact:contacts!contact_id(id, name, unit_id),
+        conversation:conversations!conversation_id(unit_id)
       `,
       )
       .eq("id", alertId)
@@ -271,13 +272,14 @@ export const createTicketFromRadarAlertAction = createServerFn({ method: "POST" 
       return { success: true, ticketId: alert.ticket_id, alreadyExists: true };
     }
 
-    let targetUnitId = unitId || alert.unit_id || null;
+    let targetUnitId =
+      unitId || alert.unit_id || alert.conversation?.unit_id || alert.contact?.unit_id || null;
     if (!targetUnitId) {
       const { data: firstUnit } = await (supabaseAdmin as any)
         .from("units")
         .select("id")
         .eq("company_id", companyId)
-        .eq("is_active", true)
+        .eq("active", true)
         .order("created_at", { ascending: true })
         .limit(1)
         .maybeSingle();

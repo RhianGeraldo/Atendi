@@ -250,17 +250,17 @@ Avalie e retorne o JSON de triagem do Radar:`;
     // Busca detalhes do contato e da conversa
     const { data: convData } = await (supabaseAdmin as any)
       .from("conversations")
-      .select("id, unit_id, channel_id, contact:contacts!contact_id(id, name, phone, email)")
+      .select("id, unit_id, channel_id, contact:contacts!contact_id(id, name, phone, email, unit_id)")
       .eq("id", conversationId)
       .single();
 
-    let targetUnitId = input.unitId || convData?.unit_id || null;
+    let targetUnitId = input.unitId || convData?.unit_id || convData?.contact?.unit_id || null;
     if (!targetUnitId) {
       const { data: firstUnit } = await (supabaseAdmin as any)
         .from("units")
         .select("id")
         .eq("company_id", companyId)
-        .eq("is_active", true)
+        .eq("active", true)
         .order("created_at", { ascending: true })
         .limit(1)
         .maybeSingle();
