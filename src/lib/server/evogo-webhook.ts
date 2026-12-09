@@ -1401,8 +1401,10 @@ export async function processEvogoWebhookBody(
           updatePayload.unread_count = (conv.unread_count || 0) + 1;
         }
 
-        // Se a conversa estava resolvida, reabre ela como 'waiting' (ou 'active' se a IA for atender)
-        if (conv.status === "resolved") {
+        // Se a conversa estava resolvida e quem mandou mensagem foi o CLIENTE (!isFromMe),
+        // reabre como 'waiting' (ou 'active' se a IA for atender). Mensagens nossas (disparos,
+        // echo do WhatsApp ou envio pelo celular) NÃO devem reabrir conversa resolvida.
+        if (!isFromMe && conv.status === "resolved") {
           console.log(`[evogo-webhook] Reopening resolved conversation: ${conversationId}`);
 
           // ✅ FIX: Preserve the ai_active and ai_agent_id from before resolution.

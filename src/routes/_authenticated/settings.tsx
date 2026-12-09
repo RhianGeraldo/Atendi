@@ -2880,23 +2880,47 @@ function SettingsPage() {
                       <div className="space-y-0.5">
                         <div className="flex items-center gap-2">
                           <label className="text-sm font-semibold">Assinatura de Mensagem</label>
-                          <Badge
-                            variant="outline"
-                            className="border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-[11px] font-medium"
-                          >
-                            Ativo para toda a equipe
-                          </Badge>
+                          {isSuperAdmin ? (
+                            <Badge
+                              variant="outline"
+                              className={
+                                useSignature
+                                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-[11px] font-medium"
+                                  : "border-muted-foreground/30 bg-muted text-muted-foreground text-[11px] font-medium"
+                              }
+                            >
+                              {useSignature ? "Ativada" : "Desativada"}
+                            </Badge>
+                          ) : (
+                            <Badge
+                              variant="outline"
+                              className="border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-[11px] font-medium"
+                            >
+                              Ativo para toda a equipe
+                            </Badge>
+                          )}
                         </div>
                         <p className="text-xs text-muted-foreground">
                           Adiciona automaticamente seu nome ("*{profile?.name || "Seu Nome"}*:") ao
-                          início das mensagens enviadas aos clientes. Padrão obrigatório para
-                          identificação da equipe.
+                          início das mensagens enviadas aos clientes.{" "}
+                          {isSuperAdmin
+                            ? "Como Super Admin, você pode ativar ou desativar no seu perfil."
+                            : "Padrão obrigatório para identificação da equipe."}
                         </p>
                       </div>
                       <Switch
-                        checked={true}
-                        disabled={true}
-                        title="A assinatura é ativada por padrão e obrigatória para todos os usuários."
+                        checked={isSuperAdmin ? useSignature : true}
+                        disabled={!isSuperAdmin || toggleSignature.isPending}
+                        onCheckedChange={(checked) => {
+                          if (!isSuperAdmin) return;
+                          setUseSignature(checked);
+                          toggleSignature.mutate(checked);
+                        }}
+                        title={
+                          isSuperAdmin
+                            ? "Ativar ou desativar assinatura nas suas mensagens"
+                            : "A assinatura é ativada por padrão e obrigatória para todos os usuários."
+                        }
                       />
                     </div>
                   </CardContent>
