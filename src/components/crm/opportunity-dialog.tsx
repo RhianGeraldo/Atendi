@@ -366,39 +366,49 @@ export function OpportunityDialog({
   const pendingUpdatesRef = useRef<Record<string, any>>({});
   const debounceTimerRef = useRef<any>(null);
   const statusResetTimerRef = useRef<any>(null);
+  const initializedKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (open) {
-      if (opportunity) {
-        setTitle(opportunity.title || "");
-        setValue(formatBRLString(opportunity.value));
-        setNotes(opportunity.notes || "");
-        setExpectedCloseDate(
-          opportunity.expected_close_date ? opportunity.expected_close_date.split("T")[0] : "",
-        );
-        setContactId(opportunity.contact_id || defaultContactId || "");
-        setOwnerId(opportunity.owner_id || profile?.id || "");
-        setPipelineId(
-          opportunity.pipeline_stages?.pipeline_id ||
-            opportunity.pipeline_stages?.pipelines?.id ||
-            defaultPipelineId ||
-            "",
-        );
-        setStageId(opportunity.stage_id || defaultStageId || "");
-        setStatus(opportunity.status || "open");
-      } else {
-        setTitle("");
-        setValue("");
-        setNotes("");
-        setExpectedCloseDate("");
-        setContactId(defaultContactId || "");
-        setOwnerId(profile?.id || "");
-        setPipelineId(defaultPipelineId || "");
-        setStageId(defaultStageId || "");
-        setStatus("open");
-      }
+    if (!open) {
+      initializedKeyRef.current = null;
+      return;
     }
-  }, [open, opportunity, defaultContactId, defaultPipelineId, defaultStageId, profile?.id]);
+
+    const initKey = opportunity?.id || "new";
+    if (initializedKeyRef.current === initKey) {
+      return;
+    }
+    initializedKeyRef.current = initKey;
+
+    if (opportunity) {
+      setTitle(opportunity.title || "");
+      setValue(formatBRLString(opportunity.value));
+      setNotes(opportunity.notes || "");
+      setExpectedCloseDate(
+        opportunity.expected_close_date ? opportunity.expected_close_date.split("T")[0] : "",
+      );
+      setContactId(opportunity.contact_id || defaultContactId || "");
+      setOwnerId(opportunity.owner_id || profile?.id || "");
+      setPipelineId(
+        opportunity.pipeline_stages?.pipeline_id ||
+          opportunity.pipeline_stages?.pipelines?.id ||
+          defaultPipelineId ||
+          "",
+      );
+      setStageId(opportunity.stage_id || defaultStageId || "");
+      setStatus(opportunity.status || "open");
+    } else {
+      setTitle("");
+      setValue("");
+      setNotes("");
+      setExpectedCloseDate("");
+      setContactId(defaultContactId || "");
+      setOwnerId(profile?.id || "");
+      setPipelineId(defaultPipelineId || "");
+      setStageId(defaultStageId || "");
+      setStatus("open");
+    }
+  }, [open, opportunity?.id, defaultContactId, defaultPipelineId, defaultStageId, profile?.id]);
 
   // Fetch Company Users for Responsável dropdown
   const { data: companyUsers } = useQuery({
@@ -585,7 +595,7 @@ export function OpportunityDialog({
     setSaveStatus("saving");
     debounceTimerRef.current = setTimeout(() => {
       flushAutoSave();
-    }, 600);
+    }, 800);
   };
 
   // Garante que qualquer alteração pendente seja salva se o modal for fechado
@@ -1801,6 +1811,11 @@ export function OpportunityDialog({
                       setNotes(newNotes);
                       if (opportunity) {
                         scheduleDebouncedAutoSave({ notes: newNotes });
+                      }
+                    }}
+                    onBlur={() => {
+                      if (opportunity && Object.keys(pendingUpdatesRef.current).length > 0) {
+                        flushAutoSave();
                       }
                     }}
                     className="resize-none flex-1 w-full text-xs bg-background leading-relaxed"
