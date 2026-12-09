@@ -74,6 +74,7 @@ import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { useAuth } from "@/lib/auth-context";
+import { canUserAccessPipeline } from "@/lib/permissions";
 import { useUnit } from "@/lib/unit-context";
 import { OpportunityDialog } from "@/components/crm/opportunity-dialog";
 import { OpportunityQualificationView } from "@/components/crm/opportunity-qualification-view";
@@ -1177,8 +1178,14 @@ export function ContactDetailsTabs({
   };
 
   const { data: opportunities, isLoading: isLoadingOpportunities } = useQuery({
-    queryKey: ["contact-opportunities", contactId],
-    enabled: !!contactId,
+    queryKey: [
+      "contact-opportunities",
+      contactId,
+      profile?.role,
+      profile?.department_id,
+      profile?.department_ids?.join(",") || "",
+    ],
+    enabled: !!contactId && !!profile,
     queryFn: async () => {
       const { data, error } = await supabase
         .from("opportunities")
@@ -1199,7 +1206,8 @@ export function ContactDetailsTabs({
             pipeline_id,
             pipelines (
               id,
-              name
+              name,
+              department_ids
             )
           )
         `,
@@ -1207,7 +1215,9 @@ export function ContactDetailsTabs({
         .eq("contact_id", contactId)
         .order("created_at", { ascending: false });
       if (error) throw error;
-      return data;
+      return (data || []).filter((opp: any) =>
+        canUserAccessPipeline(opp.pipeline_stages?.pipelines, profile),
+      );
     },
   });
 

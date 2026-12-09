@@ -23,6 +23,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Badge } from "@/components/ui/badge";
 import { useAuth } from "@/lib/auth-context";
+import { getUserDepartmentIds } from "@/lib/permissions";
 import { useActiveCompany } from "@/lib/active-company-context";
 import { cn } from "@/lib/utils";
 import { useUnit } from "@/lib/unit-context";
@@ -368,6 +369,7 @@ function ConversationsPage() {
       profile?.id,
       profile?.role,
       profile?.department_id,
+      profile?.department_ids?.join(",") || "",
       myUnits?.join(","),
     ],
     queryFn: async () => {
@@ -385,10 +387,11 @@ function ConversationsPage() {
         query = applyUnitScope(query);
       }
 
-      // Se não for super admin nem admin da empresa, restringe ao departamento do atendente ou gerais
+      // Se não for super admin nem admin da empresa, restringe aos departamentos do usuário ou gerais
       if (!isAdmin) {
-        if (profile?.department_id) {
-          query = query.or(`department_id.eq.${profile.department_id},department_id.is.null`);
+        const userDeptIds = getUserDepartmentIds(profile);
+        if (userDeptIds.length > 0) {
+          query = query.or(`department_id.in.(${userDeptIds.join(",")}),department_id.is.null`);
         } else {
           query = query.is("department_id", null);
         }
@@ -477,6 +480,7 @@ function ConversationsPage() {
       profile?.id,
       profile?.role,
       profile?.department_id,
+      profile?.department_ids?.join(",") || "",
       debouncedSearch,
       instanceFilter,
       departmentFilter,
@@ -571,12 +575,15 @@ function ConversationsPage() {
         }
 
         // Server-side status filter for non-group tabs
+        const userDeptIds = getUserDepartmentIds(profile);
+        const deptInFilter = userDeptIds.length > 0 ? `department_id.in.(${userDeptIds.join(",")})` : null;
+
         if (tab === "waiting") {
           query = query.eq("status", "waiting");
           if (profile?.role !== "admin_company" && profile?.role !== "super_admin") {
-            if (profile?.department_id) {
+            if (deptInFilter) {
               query = query.or(
-                `assigned_agent_id.eq.${profile.id},and(assigned_agent_id.is.null,or(department_id.eq.${profile.department_id},department_id.is.null))`,
+                `assigned_agent_id.eq.${profile?.id},and(assigned_agent_id.is.null,or(${deptInFilter},department_id.is.null))`,
               );
             } else {
               query = query.or(
@@ -587,19 +594,17 @@ function ConversationsPage() {
         } else if (tab === "active" || tab === "resolved") {
           query = query.eq("status", tab);
           if (profile?.role === "manager") {
-            if (profile?.department_id) {
-              query = query.or(
-                `department_id.eq.${profile.department_id},assigned_agent_id.eq.${profile.id}`,
-              );
+            if (deptInFilter) {
+              query = query.or(`${deptInFilter},assigned_agent_id.eq.${profile.id}`);
             } else {
               query = query.or(`assigned_agent_id.eq.${profile.id},department_id.is.null`);
             }
           } else if (profile?.role !== "admin_company" && profile?.role !== "super_admin") {
             if (tab === "active") {
               // Em andamento: atendente vê conversas atribuídas a ele OU sem atendente (ex: disparos/outbound)
-              if (profile?.department_id) {
+              if (deptInFilter) {
                 query = query.or(
-                  `assigned_agent_id.eq.${profile.id},and(assigned_agent_id.is.null,or(department_id.eq.${profile.department_id},department_id.is.null))`,
+                  `assigned_agent_id.eq.${profile?.id},and(assigned_agent_id.is.null,or(${deptInFilter},department_id.is.null))`,
                 );
               } else {
                 query = query.or(`assigned_agent_id.eq.${profile?.id},assigned_agent_id.is.null`);
@@ -1923,16 +1928,16 @@ function ConversationsPage() {
     }
 
     if (!isAdmin) {
-      const userDeptId = profile?.department_id;
+      const userDeptIds = getUserDepartmentIds(profile);
       const isManager = profile?.role === "manager";
 
       list = list.filter((c) => {
         const isAssignedToMe = c.assigned_agent_id === profile?.id;
-        const isMyDept = userDeptId && c.department_id === userDeptId;
+        const isMyDept = Boolean(c.department_id && userDeptIds.includes(c.department_id));
         const isGeneral = !c.department_id;
 
         if (isManager) {
-          if (userDeptId && c.department_id !== userDeptId && !isAssignedToMe) return false;
+          if (userDeptIds.length > 0 && !isMyDept && !isAssignedToMe) return false;
           return true;
         }
 
@@ -1983,6 +1988,7 @@ function ConversationsPage() {
     isAdmin,
     instances,
     profile?.department_id,
+    profile?.department_ids,
     profile?.id,
     profile?.role,
     tab,

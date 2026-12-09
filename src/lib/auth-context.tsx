@@ -27,6 +27,7 @@ export interface Profile {
   company_id: string | null;
   has_matriz_access: boolean;
   department_id: string | null;
+  department_ids?: string[];
   use_signature?: boolean | null;
   custom_role_id?: string | null;
   allowed_menus?: string[] | null;
@@ -159,7 +160,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const { data, error } = await supabase
         .from("profiles")
         .select(
-          "id,name,email,avatar_url,role,active,company_id,has_matriz_access,department_id,custom_role_id,allowed_menus,use_signature,custom_role:company_roles(id,name,allowed_menus,base_role)",
+          "id,name,email,avatar_url,role,active,company_id,has_matriz_access,department_id,custom_role_id,allowed_menus,use_signature,custom_role:company_roles(id,name,allowed_menus,base_role),user_departments(department_id)",
         )
         .eq("id", userId)
         .maybeSingle();
@@ -180,7 +181,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           return;
         }
 
-        setProfile(data as unknown as Profile);
+        const extraDeptIds: string[] = Array.isArray((data as any).user_departments)
+          ? ((data as any).user_departments as any[])
+              .map((d) => d?.department_id)
+              .filter(Boolean)
+          : [];
+        const allDeptIds = Array.from(
+          new Set([...(data.department_id ? [data.department_id] : []), ...extraDeptIds]),
+        );
+
+        setProfile({
+          ...(data as any),
+          department_ids: allDeptIds,
+        } as Profile);
         // Atualiza status online no perfil
         supabase.from("profiles").update({ online: true }).eq("id", userId).then();
       }

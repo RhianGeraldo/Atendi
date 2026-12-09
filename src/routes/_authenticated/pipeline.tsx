@@ -43,6 +43,7 @@ import { calculateOpportunitySla, formatSlaDuration, type SlaStatus } from "@/ty
 
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/lib/auth-context";
+import { canUserAccessPipeline } from "@/lib/permissions";
 import { useActiveCompany } from "@/lib/active-company-context";
 import { useUnit } from "@/lib/unit-context";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -233,10 +234,16 @@ function PipelinePage() {
     }
   }, [search.opportunityId]);
 
-  // Fetch Pipelines
+  // Fetch Pipelines (filtrados por departamentos permitidos para o usuário)
   const { data: pipelines, isLoading: isLoadingPipelines } = useQuery({
-    queryKey: ["pipelines", activeCompanyId],
-    enabled: !!activeCompanyId,
+    queryKey: [
+      "pipelines",
+      activeCompanyId,
+      profile?.role,
+      profile?.department_id,
+      profile?.department_ids?.join(",") || "",
+    ],
+    enabled: !!activeCompanyId && !!profile,
     queryFn: async () => {
       const { data, error } = await supabase
         .from("pipelines")
@@ -244,7 +251,7 @@ function PipelinePage() {
         .eq("company_id", activeCompanyId!)
         .order("created_at", { ascending: true });
       if (error) throw error;
-      return data;
+      return (data || []).filter((p: any) => canUserAccessPipeline(p, profile));
     },
   });
 

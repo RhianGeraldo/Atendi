@@ -1171,18 +1171,21 @@ export type Database = {
         Row: {
           company_id: string
           created_at: string | null
+          department_ids: string[]
           id: string
           name: string
         }
         Insert: {
           company_id: string
           created_at?: string | null
+          department_ids?: string[]
           id?: string
           name: string
         }
         Update: {
           company_id?: string
           created_at?: string | null
+          department_ids?: string[]
           id?: string
           name?: string
         }

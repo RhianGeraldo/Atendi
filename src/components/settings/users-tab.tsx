@@ -86,7 +86,7 @@ export function UsersTab() {
   // Edit User Modal State
   const [editingUser, setEditingUser] = useState<any>(null);
   const [editName, setEditName] = useState("");
-  const [editDepartment, setEditDepartment] = useState<string>("none");
+  const [editDepartments, setEditDepartments] = useState<string[]>([]);
   const [editRoleValue, setEditRoleValue] = useState<string>("agent");
   const [editActive, setEditActive] = useState<boolean>(true);
   const [editExtraMenus, setEditExtraMenus] = useState<string[]>([]);
@@ -111,7 +111,7 @@ export function UsersTab() {
     queryFn: async () => {
       const { data, error } = await supabase
         .from("profiles")
-        .select("id, name, email, role, online, current_status, active, department_id, has_matriz_access, custom_role_id, allowed_menus, custom_role:company_roles(id, name, allowed_menus, base_role), departments!profiles_department_id_fkey(name), user_units(unit_id, role)")
+        .select("id, name, email, role, online, current_status, active, department_id, has_matriz_access, custom_role_id, allowed_menus, custom_role:company_roles(id, name, allowed_menus, base_role), departments!profiles_department_id_fkey(name), user_departments(department_id), user_units(unit_id, role)")
         .eq("company_id", activeCompanyId!);
       if (error) throw error;
       return data;
@@ -130,7 +130,13 @@ export function UsersTab() {
   const openEditModal = (u: any) => {
     setEditingUser(u);
     setEditName(u.name || "");
-    setEditDepartment(u.department_id || "none");
+    const existingDeptIds = Array.from(
+      new Set([
+        ...(u.department_id ? [u.department_id] : []),
+        ...((u.user_departments as any[])?.map((ud: any) => ud.department_id).filter(Boolean) || []),
+      ]),
+    );
+    setEditDepartments(existingDeptIds);
     setEditRoleValue(u.custom_role_id || u.role);
     setEditActive(u.active !== false);
     setEditExtraMenus(Array.isArray(u.allowed_menus) ? [...u.allowed_menus] : []);
@@ -148,7 +154,7 @@ export function UsersTab() {
       const isCustomRole = !!customRole;
       const baseRole = isCustomRole ? customRole.base_role : editRoleValue;
       const customRoleId = isCustomRole ? customRole.id : null;
-      const departmentId = editDepartment === "none" ? null : editDepartment;
+      const primaryDepartmentId = editDepartments[0] || null;
       const hasMatrizAccess = editUnits.includes("matriz");
 
       // 1. Atualizar profiles (nome, cargo, custom_role_id, allowed_menus, department_id, matriz, active)
@@ -158,7 +164,7 @@ export function UsersTab() {
         active: editActive,
         custom_role_id: customRoleId,
         allowed_menus: editExtraMenus.length > 0 ? editExtraMenus : null,
-        department_id: departmentId,
+        department_id: primaryDepartmentId,
         has_matriz_access: hasMatrizAccess
       };
       if (!editActive) {
@@ -168,10 +174,14 @@ export function UsersTab() {
       const { error: profileErr } = await supabase.from("profiles").update(updates).eq("id", editingUser.id);
       if (profileErr) throw profileErr;
 
-      // 2. Sincronizar user_departments
+      // 2. Sincronizar user_departments (suporta múltiplos departamentos)
       await supabase.from("user_departments").delete().eq("user_id", editingUser.id);
-      if (departmentId) {
-        await supabase.from("user_departments").insert({ user_id: editingUser.id, department_id: departmentId });
+      if (editDepartments.length > 0) {
+        const deptInserts = editDepartments.map((deptId) => ({
+          user_id: editingUser.id,
+          department_id: deptId,
+        }));
+        await supabase.from("user_departments").insert(deptInserts);
       }
 
       // 3. Sincronizar user_units
@@ -548,13 +558,38 @@ export function UsersTab() {
                           )}
                         </td>
                         <td className="p-4">
-                          {u.departments?.name ? (
-                            <Badge variant="outline" className="font-normal text-xs">
-                              {u.departments.name}
-                            </Badge>
-                          ) : (
-                            <span className="text-xs text-muted-foreground italic">Sem departamento</span>
-                          )}
+                          {(() => {
+                            const userDeptIds = Array.from(
+                              new Set([
+                                ...(u.department_id ? [u.department_id] : []),
+                                ...((u.user_departments as any[])
+                                  ?.map((ud: any) => ud.department_id)
+                                  .filter(Boolean) || []),
+                              ]),
+                            );
+                            const deptNames = userDeptIds
+                              .map((id) => departments?.find((d) => d.id === id)?.name)
+                              .filter(Boolean) as string[];
+                            if (deptNames.length === 0 && u.departments?.name) {
+                              deptNames.push(u.departments.name);
+                            }
+                            if (deptNames.length === 0) {
+                              return (
+                                <span className="text-xs text-muted-foreground italic">
+                                  Sem departamento
+                                </span>
+                              );
+                            }
+                            return (
+                              <div className="flex flex-wrap gap-1">
+                                {deptNames.map((dName) => (
+                                  <Badge key={dName} variant="outline" className="font-normal text-xs">
+                                    {dName}
+                                  </Badge>
+                                ))}
+                              </div>
+                            );
+                          })()}
                         </td>
                         <td className="p-4">
                           <Badge
@@ -782,20 +817,45 @@ export function UsersTab() {
             </div>
 
             <div className="space-y-2">
-              <Label>Departamento</Label>
-              <Select value={editDepartment} onValueChange={setEditDepartment}>
-                <SelectTrigger>
-                  <SelectValue placeholder="Selecione um departamento" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="none">Sem departamento</SelectItem>
-                  {departments?.map((dept) => (
-                    <SelectItem key={dept.id} value={dept.id}>
-                      {dept.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <div className="flex items-center justify-between">
+                <Label>Departamentos</Label>
+                <span className="text-[11px] text-muted-foreground">
+                  {editDepartments.length === 0
+                    ? "Sem departamento"
+                    : `${editDepartments.length} selecionado(s)`}
+                </span>
+              </div>
+              <div className="rounded-md border p-2.5 space-y-1.5 max-h-[160px] overflow-y-auto bg-muted/20">
+                {departments && departments.length > 0 ? (
+                  departments.map((dept) => {
+                    const checked = editDepartments.includes(dept.id);
+                    return (
+                      <label
+                        key={dept.id}
+                        className="flex items-center gap-2 text-sm cursor-pointer py-1 px-1.5 rounded hover:bg-muted/60"
+                      >
+                        <Checkbox
+                          checked={checked}
+                          onCheckedChange={(val) => {
+                            setEditDepartments((prev) =>
+                              val
+                                ? Array.from(new Set([...prev, dept.id]))
+                                : prev.filter((id) => id !== dept.id),
+                            );
+                          }}
+                        />
+                        <span>{dept.name}</span>
+                      </label>
+                    );
+                  })
+                ) : (
+                  <p className="text-xs text-muted-foreground">Nenhum departamento cadastrado.</p>
+                )}
+              </div>
+              <p className="text-[11px] text-muted-foreground">
+                Define quais funis do CRM e filas de atendimento este usuário pode visualizar (você
+                pode marcar mais de um).
+              </p>
             </div>
 
             {isCompanyAdmin && (

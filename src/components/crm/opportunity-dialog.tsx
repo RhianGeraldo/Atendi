@@ -47,6 +47,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/lib/auth-context";
+import { canUserAccessPipeline } from "@/lib/permissions";
 import { useActiveCompany } from "@/lib/active-company-context";
 import { triggerOpportunityCapiAction } from "@/lib/api/meta-capi.functions";
 import { toast } from "sonner";
@@ -424,16 +425,22 @@ export function OpportunityDialog({
     },
   });
 
-  // Fetch Pipelines
+  // Fetch Pipelines (filtrados pelos departamentos do usuário)
   const { data: pipelines } = useQuery({
-    queryKey: ["pipelines", profile?.company_id],
+    queryKey: [
+      "pipelines",
+      profile?.company_id,
+      profile?.role,
+      profile?.department_id,
+      profile?.department_ids?.join(",") || "",
+    ],
     enabled: !!profile?.company_id && open,
     queryFn: async () => {
       const { data } = await supabase
         .from("pipelines")
         .select("*")
         .eq("company_id", profile!.company_id!);
-      return data || [];
+      return (data || []).filter((p: any) => canUserAccessPipeline(p, profile));
     },
   });
 

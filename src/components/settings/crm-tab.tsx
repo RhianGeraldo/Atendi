@@ -13,6 +13,7 @@ import {
   Check,
   Code2,
   X,
+  Building2,
 } from "lucide-react";
 import { DragDropContext, Droppable, Draggable } from "@hello-pangea/dnd";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -220,7 +221,11 @@ export function CrmTab() {
   );
 }
 
-function PipelineStagesManager({ pipeline }: { pipeline: { id: string; name: string } }) {
+function PipelineStagesManager({
+  pipeline,
+}: {
+  pipeline: { id: string; name: string; department_ids?: string[] | null };
+}) {
   const qc = useQueryClient();
   const { activeCompanyId } = useActiveCompany();
   const { selectedUnitId } = useUnit();
@@ -270,6 +275,49 @@ function PipelineStagesManager({ pipeline }: { pipeline: { id: string; name: str
   });
 
   const effectiveUnitId = selectedUnitId || fallbackUnit?.id;
+
+  // Departamentos da empresa para controle de acesso ao funil
+  const { data: companyDepartments } = useQuery({
+    queryKey: ["departments", activeCompanyId],
+    enabled: !!activeCompanyId,
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from("departments")
+        .select("id, name")
+        .eq("company_id", activeCompanyId!)
+        .order("name");
+      if (error) throw error;
+      return data || [];
+    },
+  });
+
+  const updatePipelineDepartments = useMutation({
+    mutationFn: async (nextDeptIds: string[]) => {
+      const { error } = await (supabase.from("pipelines") as any)
+        .update({ department_ids: nextDeptIds })
+        .eq("id", pipeline.id);
+      if (error) throw error;
+    },
+    onSuccess: () => {
+      toast.success("Permissão de departamentos do funil atualizada!");
+      qc.invalidateQueries({ queryKey: ["pipelines"] });
+    },
+    onError: (e) =>
+      toast.error("Erro ao atualizar departamentos do funil", {
+        description: (e as Error).message,
+      }),
+  });
+
+  const activeDeptIds: string[] = Array.isArray(pipeline.department_ids)
+    ? pipeline.department_ids
+    : [];
+
+  const togglePipelineDepartment = (deptId: string) => {
+    const next = activeDeptIds.includes(deptId)
+      ? activeDeptIds.filter((id) => id !== deptId)
+      : [...activeDeptIds, deptId];
+    updatePipelineDepartments.mutate(next);
+  };
 
   const { data: stages, isLoading } = useQuery({
     queryKey: ["pipeline-stages", pipeline.id],
@@ -460,6 +508,50 @@ function PipelineStagesManager({ pipeline }: { pipeline: { id: string; name: str
         </Button>
       </CardHeader>
       <CardContent className="space-y-6">
+        {/* Departamentos com acesso a este funil */}
+        <div className="rounded-lg border bg-muted/20 p-3.5 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
+              <Building2 className="h-4 w-4 text-primary" />
+              <span>Departamentos com acesso a este funil</span>
+            </div>
+            <span className="text-[11px] text-muted-foreground">
+              {activeDeptIds.length === 0
+                ? "Visível para todos os departamentos"
+                : `Restrito a ${activeDeptIds.length} departamento(s) + Admins`}
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            <Button
+              type="button"
+              size="sm"
+              variant={activeDeptIds.length === 0 ? "default" : "outline"}
+              className="h-7 text-xs px-2.5 cursor-pointer"
+              disabled={updatePipelineDepartments.isPending}
+              onClick={() => updatePipelineDepartments.mutate([])}
+            >
+              Todos os departamentos
+            </Button>
+            {companyDepartments?.map((dept) => {
+              const selected = activeDeptIds.includes(dept.id);
+              return (
+                <Button
+                  key={dept.id}
+                  type="button"
+                  size="sm"
+                  variant={selected ? "default" : "outline"}
+                  className="h-7 text-xs px-2.5 gap-1.5 cursor-pointer"
+                  disabled={updatePipelineDepartments.isPending}
+                  onClick={() => togglePipelineDepartment(dept.id)}
+                >
+                  {selected && <Check className="h-3 w-3" />}
+                  {dept.name}
+                </Button>
+              );
+            })}
+          </div>
+        </div>
+
         <div className="flex items-end gap-3">
           <div className="flex-1 space-y-1">
             <label className="text-sm font-medium">Nome da Etapa</label>

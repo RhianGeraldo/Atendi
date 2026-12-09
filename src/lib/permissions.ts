@@ -70,6 +70,44 @@ export function canAccessMenu(menuKey: string, profile: Profile | null): boolean
 }
 
 /**
+ * Retorna todos os IDs de departamentos vinculados ao usuário
+ * (combinando `profile.department_id` e `profile.department_ids` de `user_departments`).
+ */
+export function getUserDepartmentIds(profile: Profile | null): string[] {
+  if (!profile) return [];
+  const ids = new Set<string>();
+  if (profile.department_id) ids.add(profile.department_id);
+  if (Array.isArray(profile.department_ids)) {
+    for (const id of profile.department_ids) {
+      if (id) ids.add(id);
+    }
+  }
+  return Array.from(ids);
+}
+
+/**
+ * Verifica se o usuário pode visualizar/operar um funil do CRM (pipeline).
+ * - `super_admin` e `admin_company` veem todos os funis.
+ * - Funis com `department_ids` vazio/nulo são visíveis para todos os departamentos.
+ * - `manager` e `agent` só veem funis cujo `department_ids` contenha ao menos um dos seus departamentos.
+ */
+export function canUserAccessPipeline(
+  pipeline: { department_ids?: string[] | null } | null | undefined,
+  profile: Profile | null,
+): boolean {
+  if (!pipeline || !profile) return false;
+  if (profile.role === "super_admin" || profile.role === "admin_company") return true;
+
+  const allowedDepts = Array.isArray(pipeline.department_ids)
+    ? pipeline.department_ids.filter(Boolean)
+    : [];
+  if (allowedDepts.length === 0) return true;
+
+  const userDepts = getUserDepartmentIds(profile);
+  return userDepts.some((deptId) => allowedDepts.includes(deptId));
+}
+
+/**
  * Abas do Meu Todoo. Ficam na mesma lista de menus do cargo/perfil, com o prefixo "todoo:".
  * Só valem para quem tem o menu "todoo".
  */
