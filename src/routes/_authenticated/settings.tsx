@@ -2443,6 +2443,43 @@ function SettingsPage() {
                                     </div>
                                   </div>
 
+                                  <div className="space-y-1">
+                                    <label className="text-[11px] font-semibold text-amber-700 dark:text-amber-400">
+                                      Mensagens Rápidas Obrigatórias desta Etapa (atalhos na ordem,
+                                      separados por vírgula)
+                                    </label>
+                                    <Input
+                                      value={(step.required_quick_messages || []).join(", ")}
+                                      placeholder="Ex: /preavaliacao, /cadastro"
+                                      className="h-8 text-xs"
+                                      onChange={(e) =>
+                                        updateStep({
+                                          required_quick_messages: e.target.value
+                                            .split(",")
+                                            .map((s) => s.replace(/^\s+/, "")),
+                                        })
+                                      }
+                                      onBlur={(e) =>
+                                        updateStep({
+                                          required_quick_messages: Array.from(
+                                            new Set(
+                                              e.target.value
+                                                .split(",")
+                                                .map((s) => s.trim())
+                                                .filter(Boolean)
+                                                .map((s) => (s.startsWith("/") ? s : `/${s}`)),
+                                            ),
+                                          ),
+                                        })
+                                      }
+                                    />
+                                    <p className="text-[10px] text-muted-foreground">
+                                      A IA ao-vivo exigirá o envio dessas mensagens rápidas na ordem
+                                      definida, entregando o texto oficial pronto para inserir no
+                                      chat e exibindo um aviso caso alguma seja pulada.
+                                    </p>
+                                  </div>
+
                                   {/* Economia de tokens: quais módulos entram nesta etapa */}
                                   <div className="flex flex-wrap items-center gap-4 pt-1 border-t border-border/50 text-[11px]">
                                     <span className="font-semibold text-muted-foreground">

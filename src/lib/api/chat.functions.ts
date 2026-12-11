@@ -63,6 +63,7 @@ import {
   normalizeSalesFunnelSteps,
   resolveCurrentSalesState,
   type ConversationSalesState,
+  type RequiredQuickMessageStatus,
   type SalesFunnelStepConfig,
 } from "@/lib/sales-methodology";
 
@@ -3473,6 +3474,11 @@ export interface LiveSalesCoachData {
     strategy: string;
     suggested_speech: string;
   };
+  suggested_quick_message?: {
+    shortcut: string;
+    name?: string | null;
+    required?: boolean;
+  } | null;
   live_corrections: Array<{
     severity: "warning" | "tip" | "danger";
     message: string;
@@ -3758,6 +3764,198 @@ function buildFocusedCatalogContext(
     .join("\n");
 }
 
+function normalizeQuickMessageText(text: string): string {
+  return text
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[*_~`]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function resolveQuickMessageTemplate(
+  rawContent: string,
+  vars: {
+    clientName: string;
+    hasRealClientName: boolean;
+    agentName: string;
+    companyName: string;
+    unitName: string;
+    phone: string;
+  },
+): string {
+  const now = new Date();
+  const hourBr = Number(
+    new Intl.DateTimeFormat("pt-BR", {
+      hour: "numeric",
+      hour12: false,
+      timeZone: "America/Sao_Paulo",
+    }).format(now),
+  );
+  const saudacao = hourBr < 12 ? "bom dia" : hourBr < 18 ? "boa tarde" : "boa noite";
+  const firstName = vars.hasRealClientName ? vars.clientName.trim().split(/\s+/)[0] : "";
+  const fullName = vars.hasRealClientName ? vars.clientName.trim() : "";
+
+  let resolved = rawContent;
+
+  if (!vars.hasRealClientName) {
+    // Remove prefixo "{{cliente}}, " ou "{{primeiro_nome}}, " com elegância e capitaliza a próxima palavra
+    resolved = resolved.replace(
+      /\{\{\s*(cliente|primeiro_nome)\s*\}\}\s*[,!.:;-]*\s*([a-zà-ÿ])/gi,
+      (_, _varName, nextChar: string) => nextChar.toUpperCase(),
+    );
+  }
+
+  const replacements: Record<string, string> = {
+    cliente: fullName,
+    primeiro_nome: firstName,
+    atendente: vars.agentName,
+    saudacao,
+    empresa: vars.companyName,
+    unidade: vars.unitName,
+    telefone: vars.phone,
+    data: now.toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo" }),
+    hora: now.toLocaleTimeString("pt-BR", {
+      hour: "2-digit",
+      minute: "2-digit",
+      timeZone: "America/Sao_Paulo",
+    }),
+  };
+
+  resolved = resolved.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (match, key: string) => {
+    const val = replacements[key.toLowerCase()];
+    return val !== undefined ? val : match;
+  });
+
+  return resolved.replace(/[ \t]{2,}/g, " ").trim();
+}
+
+function detectQuickMessageInHistory(
+  qm: { shortcut: string; name?: string | null; content: string },
+  chronologicalMessages: Array<{
+    sender_type: string;
+    media_type?: string | null;
+    content?: string | null;
+    transcription?: string | null;
+  }>,
+): { sent: boolean; clientRepliedAfter: boolean; sentAtIdx: number } {
+  const templateLines = qm.content
+    .split(/\r?\n/)
+    .map((line) =>
+      normalizeQuickMessageText(
+        line
+          .replace(/\{\{[^}]+\}\}/g, "")
+          .replace(/^[-•*\d.)\s]+/, ""),
+      ),
+    )
+    .filter((line) => line.length >= 12);
+
+  const shortcutNorm = normalizeQuickMessageText(qm.shortcut);
+  const isHealthQuestionnaire =
+    shortcutNorm.includes("preavaliacao") ||
+    shortcutNorm.includes("saude") ||
+    shortcutNorm.includes("anamnese");
+  const isRegistration =
+    shortcutNorm.includes("cadastro") || shortcutNorm.includes("dados");
+
+  let sentAtIdx = -1;
+
+  for (let i = 0; i < chronologicalMessages.length; i++) {
+    const msg = chronologicalMessages[i];
+    if (msg.sender_type !== "agent") continue;
+    const rawMsgText =
+      msg.media_type === "text" || !msg.media_type
+        ? msg.content || ""
+        : msg.transcription || msg.content || "";
+    const msgNorm = normalizeQuickMessageText(rawMsgText);
+    if (!msgNorm) continue;
+
+    let matched = false;
+    if (templateLines.length > 0) {
+      const hits = templateLines.filter((phrase) => msgNorm.includes(phrase)).length;
+      const threshold = templateLines.length <= 3 ? Math.max(1, Math.ceil(templateLines.length * 0.5)) : 2;
+      if (hits >= threshold) {
+        matched = true;
+      }
+    }
+
+    // Fallback semântico caso a vendedora tenha enviado levemente editado
+    if (!matched && isHealthQuestionnaire) {
+      const healthSignals = [
+        "acompanhamento medico",
+        "problemas hormonais",
+        "ovario policistico",
+        "doenca autoimune",
+        "acido na pele",
+        "gestante ou amamentando",
+        "uso de algum medicamento",
+        "pre-avaliacao",
+      ].filter((sig) => msgNorm.includes(sig)).length;
+      if (healthSignals >= 2) matched = true;
+    }
+
+    if (!matched && isRegistration) {
+      const regSignals = [
+        "nome completo",
+        "cpf",
+        "endereco completo",
+        "cep",
+        "data de nascimento",
+        "forma de pagamento",
+      ].filter((sig) => msgNorm.includes(sig)).length;
+      if (regSignals >= 3) matched = true;
+    }
+
+    if (matched) {
+      sentAtIdx = i;
+      break;
+    }
+  }
+
+  if (sentAtIdx === -1) {
+    return { sent: false, clientRepliedAfter: false, sentAtIdx: -1 };
+  }
+
+  const clientRepliedAfter = chronologicalMessages
+    .slice(sentAtIdx + 1)
+    .some((m) => m.sender_type === "contact");
+
+  return { sent: true, clientRepliedAfter, sentAtIdx };
+}
+
+function detectSkippedRequiredQuickMessageWarning(
+  statuses: RequiredQuickMessageStatus[],
+  chronologicalMessages: Array<{
+    sender_type: string;
+    media_type?: string | null;
+    content?: string | null;
+    transcription?: string | null;
+  }>,
+): string | null {
+  if (statuses.length === 0) return null;
+  const firstPendingIdx = statuses.findIndex((s) => !s.sent);
+  if (firstPendingIdx === -1) return null;
+
+  const firstPending = statuses[firstPendingIdx];
+  const anyLaterSent = statuses.slice(firstPendingIdx + 1).some((s) => s.sent);
+
+  const agentSentPaymentOrClosingLink = chronologicalMessages.some((m) => {
+    if (m.sender_type !== "agent") return false;
+    const text = normalizeQuickMessageText(m.content || m.transcription || "");
+    if (!text) return false;
+    return /link\s+(de\s+pagamento|do\s+(seu\s+)?contrato|para\s+pagamento)|chave\s+pix|segue\s+o\s+(pix|link\s+para\s+fechar)|agenda\.esteticaelaser\.com\.br/i.test(
+      text,
+    );
+  });
+
+  if (anyLaterSent || agentSentPaymentOrClosingLink) {
+    return `Aviso: a mensagem rápida obrigatória ${firstPending.shortcut} (${firstPending.name}) ainda não foi enviada nesta conversa. Lembre-se de enviá-la antes do cadastro/fechamento.`;
+  }
+
+  return null;
+}
+
 export const liveSalesCoachAction = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .validator(
@@ -4025,45 +4223,63 @@ export const liveSalesCoachAction = createServerFn({ method: "POST" })
       .eq("company_id", companyId);
     const pipeIds = (compPipelines || []).map((p) => p.id);
 
-    const [unitsRes, stagesRes, existingOppsRes, packagesRes, playbookProcsRes] = await Promise.all(
-      [
-        supabaseAdmin
-          .from("units")
-          .select("id, name")
-          .eq("company_id", companyId)
-          .eq("active", true),
-        pipeIds.length > 0
-          ? supabaseAdmin
-              .from("pipeline_stages")
-              .select("id, name")
-              .in("pipeline_id", pipeIds)
-              .order("order", { ascending: true })
-          : Promise.resolve({ data: [] }),
-        contact?.id
-          ? supabaseAdmin
-              .from("opportunities")
-              .select("id, title, value, status, stage_id, pipeline_stages(name)")
-              .eq("contact_id", contact.id)
-              .eq("status", "open")
-              .limit(1)
-          : Promise.resolve({ data: [] }),
-        supabaseAdmin
-          .from("company_services_packages")
-          .select(
-            "name, category, areas, strategic_role, sessions_count, anchor_price, installment_text, installment_value, cash_price, bonus_gift, sales_pitch",
-          )
-          .eq("company_id", companyId)
-          .eq("is_active", true)
-          .order("order_index", { ascending: true })
-          .limit(30),
-        supabaseAdmin
-          .from("sales_playbook_procedures")
-          .select("title, category, content, key_points, target_audience")
-          .eq("company_id", companyId)
-          .eq("is_active", true)
-          .order("created_at", { ascending: true }),
-      ],
+    const configuredRequiredShortcuts = Array.from(
+      new Set(
+        configuredFunnelSteps.flatMap((s) => s.required_quick_messages || []),
+      ),
     );
+
+    const [
+      unitsRes,
+      stagesRes,
+      existingOppsRes,
+      packagesRes,
+      playbookProcsRes,
+      requiredQuickMessagesRes,
+    ] = await Promise.all([
+      supabaseAdmin
+        .from("units")
+        .select("id, name")
+        .eq("company_id", companyId)
+        .eq("active", true),
+      pipeIds.length > 0
+        ? supabaseAdmin
+            .from("pipeline_stages")
+            .select("id, name")
+            .in("pipeline_id", pipeIds)
+            .order("order", { ascending: true })
+        : Promise.resolve({ data: [] }),
+      contact?.id
+        ? supabaseAdmin
+            .from("opportunities")
+            .select("id, title, value, status, stage_id, pipeline_stages(name)")
+            .eq("contact_id", contact.id)
+            .eq("status", "open")
+            .limit(1)
+        : Promise.resolve({ data: [] }),
+      supabaseAdmin
+        .from("company_services_packages")
+        .select(
+          "name, category, areas, strategic_role, sessions_count, anchor_price, installment_text, installment_value, cash_price, bonus_gift, sales_pitch",
+        )
+        .eq("company_id", companyId)
+        .eq("is_active", true)
+        .order("order_index", { ascending: true })
+        .limit(30),
+      supabaseAdmin
+        .from("sales_playbook_procedures")
+        .select("title, category, content, key_points, target_audience")
+        .eq("company_id", companyId)
+        .eq("is_active", true)
+        .order("created_at", { ascending: true }),
+      configuredRequiredShortcuts.length > 0
+        ? supabaseAdmin
+            .from("quick_messages")
+            .select("id, name, shortcut, content")
+            .eq("company_id", companyId)
+            .limit(100)
+        : Promise.resolve({ data: [] }),
+    ]);
 
     const companyUnits = unitsRes.data || [];
     const pipelineStages = ((stagesRes as any).data || []).map((s: any) => ({
@@ -4073,6 +4289,22 @@ export const liveSalesCoachAction = createServerFn({ method: "POST" })
     const openOpp = (existingOppsRes as any).data?.[0];
     const activePackages = ((packagesRes as any).data || []) as any[];
     const activePlaybookProcs = ((playbookProcsRes as any).data || []) as any[];
+    const quickMessagesMap = new Map<
+      string,
+      { id: string; name: string; shortcut: string; content: string }
+    >(
+      (((requiredQuickMessagesRes as any).data || []) as any[])
+        .filter((qm) => qm && qm.shortcut && qm.content)
+        .map((qm) => [
+          String(qm.shortcut).trim().toLowerCase(),
+          {
+            id: qm.id,
+            name: String(qm.name || qm.shortcut).trim(),
+            shortcut: String(qm.shortcut).trim(),
+            content: String(qm.content),
+          },
+        ]),
+    );
     const salesStrategy = ((company as any)?.custom_variables as any)?.sales_strategy || null;
 
     // 6. Leitura COMPLETA da conversa (até 50 msgs compactadas) para julgamento real + condução dinâmica
@@ -4123,6 +4355,12 @@ export const liveSalesCoachAction = createServerFn({ method: "POST" })
       detectFastTrackBuyingIntent(clientMessagesText) ||
       /tem\s+hor[áa]rio|quero\s+agendar|pode\s+agendar|qual\s+hor[áa]rio/i.test(lastClientMsgText);
 
+    const closingAcceptanceDetected =
+      fastTrackDetected ||
+      /(quero\s+sim|pode\s+(fechar|fazer|mandar|seguir)|vamos\s+fechar|vou\s+querer|fechado|pode\s+ser\s+(no\s+)?(pix|cart[ãa]o|cr[ée]dito|recorrente)|como\s+fa[çc]o\s+para\s+(fechar|pagar|come[çc]ar)|quero\s+come[çc]ar)/i.test(
+        lastClientMsgText,
+      );
+
     // Resolver estado atual do funil (compartilhado com IA de Vendas em conversations.sales_state!)
     const inferredStateFromPrevAnalysis: Partial<ConversationSalesState> | null =
       prevStructured?.funnel_steps && prevStructured.funnel_steps.length > 0
@@ -4155,12 +4393,70 @@ export const liveSalesCoachAction = createServerFn({ method: "POST" })
             configuredFunnelSteps,
           );
 
+    // Calcular status determinístico das mensagens rápidas obrigatórias (ex: /preavaliacao, /cadastro)
+    const activeStepCfgForQm =
+      configuredFunnelSteps.find((s) => s.id === currentSalesState.current_step_id) ||
+      configuredFunnelSteps[0];
+    const activeStepIdxForQm = Math.max(
+      0,
+      configuredFunnelSteps.findIndex((s) => s.id === activeStepCfgForQm?.id),
+    );
+    const closingStepWithRequiredQm = [...configuredFunnelSteps]
+      .reverse()
+      .find((s) => (s.required_quick_messages || []).length > 0);
+
+    // Avalia o status de todas as mensagens rápidas obrigatórias configuradas (usado para avisos e checklist)
+    const allRequiredQmShortcuts =
+      (activeStepCfgForQm?.required_quick_messages || []).length > 0
+        ? activeStepCfgForQm!.required_quick_messages!
+        : closingStepWithRequiredQm?.required_quick_messages || [];
+
+    const allRequiredQmStatuses: RequiredQuickMessageStatus[] = allRequiredQmShortcuts
+      .map((shortcut) => {
+        const qm = quickMessagesMap.get(shortcut.trim().toLowerCase());
+        if (!qm) return null;
+        const resolvedContent = resolveQuickMessageTemplate(qm.content, {
+          clientName: contactName,
+          hasRealClientName: contactHasRealName,
+          agentName: sellerAddressName || "Consultora",
+          companyName: company?.name || "",
+          unitName: contact?.units?.name || "",
+          phone: contact?.phone || "",
+        });
+        const detected = detectQuickMessageInHistory(qm, fullConversationChronological);
+        return {
+          shortcut: qm.shortcut,
+          name: qm.name,
+          content: resolvedContent,
+          sent: detected.sent,
+          clientRepliedAfter: detected.clientRepliedAfter,
+        };
+      })
+      .filter((x): x is RequiredQuickMessageStatus => x !== null);
+
+    // Injeta as mensagens rápidas obrigatórias no prompt somente na etapa que as exige
+    // ou quando o cliente já demonstra intenção de fechamento (Opção B: fase de fechamento)
+    const isOnStageWithRequiredQm =
+      (activeStepCfgForQm?.required_quick_messages || []).length > 0;
+    const anyRequiredQmAlreadySent = allRequiredQmStatuses.some((s) => s.sent);
+    const shouldInjectRequiredQuickMessages =
+      allRequiredQmStatuses.length > 0 &&
+      (isOnStageWithRequiredQm ||
+        anyRequiredQmAlreadySent ||
+        fastTrackDetected ||
+        (closingAcceptanceDetected && activeStepIdxForQm >= 2));
+
+    const activeRequiredQmStatuses = shouldInjectRequiredQuickMessages
+      ? allRequiredQmStatuses
+      : [];
+
     const dynamicStage = buildDynamicStagePrompt({
       mode: "live_coach",
       steps: configuredFunnelSteps,
       state: currentSalesState,
       fastTrackDetected,
       sellerName: sellerAddressName || "a consultora",
+      requiredQuickMessages: activeRequiredQmStatuses,
     });
 
     // Contexto cirúrgico baseado na condução real da conversa (enxuto para ~2k tokens totais!)
@@ -4244,8 +4540,12 @@ ${dynamicStage.promptSection}
 REGRAS DE FALA (WhatsApp/Instagram):
 - "tactical_suggestion.objective": 1 frase direta e prática do que fazer AGORA${sellerAddressName ? ` chamando ${sellerAddressName} pelo nome` : " em 2ª pessoa (nunca escreva 'Admin')"}.
 - "tactical_suggestion.strategy": nome curto da técnica usada agora.
-- "tactical_suggestion.suggested_speech": mensagem pronta, natural, máx. 2–3 linhas curtas, 1 pergunta no final (micro-compromisso ou fechamento A/B).
-- Se o cliente perguntou sobre horário, Pix, parcelamento ou fechamento, marque "buying_signal.detected = true" e dê 2 opções concretas (ex: manhã ou tarde / Pix ou cartão).
+- "tactical_suggestion.suggested_speech": mensagem pronta, natural, máx. 2–3 linhas curtas, 1 pergunta no final (micro-compromisso ou fechamento A/B) — EXCETO quando for enviar uma Mensagem Rápida Obrigatória (neste caso preencha "suggested_quick_message_shortcut" com o atalho exato e o sistema preencherá o texto integral oficial automaticamente).
+- Se o cliente perguntou sobre horário, Pix, parcelamento ou fechamento, marque "buying_signal.detected = true" e dê 2 opções concretas (ex: manhã ou tarde / Pix ou cartão).${
+      activeRequiredQmStatuses.length > 0
+        ? `\n- MENSAGENS RÁPIDAS OBRIGATÓRIAS NO FECHAMENTO: siga a ordem exata (${activeRequiredQmStatuses.map((q) => q.shortcut).join(" → ")}). Quando for o momento de enviar uma delas, preencha "suggested_quick_message_shortcut" com o atalho exato (ex: "${activeRequiredQmStatuses[0].shortcut}"). Se a vendedora pulou uma mensagem rápida obrigatória anterior (ex: pediu cadastro ou enviou link de pagamento sem enviar ${activeRequiredQmStatuses[0].shortcut} antes), emita um aviso ("severity": "warning") em "live_corrections", MAS NÃO PENALIZE a nota ("score") por isso.`
+        : ""
+    }
 
 DADOS DO ATENDIMENTO:
 - Apresentar-se como: "${sellerSelfIntro}" | Cliente: ${contactHasRealName ? safeContactGreetingName : "DESCONHECIDO"}
@@ -4268,6 +4568,16 @@ ${catalogSummary ? `\nCATÁLOGO OFICIAL:\n${catalogSummary}` : ""}
 ${formattedStrategy ? `\nESTRATÉGIA COMERCIAL:\n${formattedStrategy}` : ""}
 ${companyKnowledgeSummary ? `\nBASE DA EMPRESA:\n${companyKnowledgeSummary}` : ""}
 ${playbookSummary ? `\nPLAYBOOK:\n${playbookSummary}` : ""}
+${
+  activeRequiredQmStatuses.length > 0
+    ? `\nTEXTOS OFICIAIS DAS MENSAGENS RÁPIDAS OBRIGATÓRIAS:\n${activeRequiredQmStatuses
+        .map(
+          (q) =>
+            `[${q.shortcut} - ${q.name}] (${q.sent ? (q.clientRepliedAfter ? "JÁ ENVIADA E RESPONDIDA" : "JÁ ENVIADA - AGUARDANDO RESPOSTA") : "PENDENTE"}):\n${q.content}`,
+        )
+        .join("\n\n")}`
+    : ""
+}
 ${customPrompt ? `\nREGRAS RECENTES DA EMPRESA:\n${customPrompt}` : ""}
 ${activeChecklistCompactList ? `\nCHECKLIST DA ETAPA ATUAL (use estes IDs em current_stage_checklist):\n${activeChecklistCompactList}` : ""}
 
@@ -4279,6 +4589,7 @@ RESPONDA APENAS COM JSON VÁLIDO (sem markdown; preencha valores reais; "score" 
   "funnel_steps": ${compactFunnelJsonStub},
   "current_stage_checklist": [{ "id": "...", "label": "...", "done": false, "required": true }],
   "tactical_suggestion": { "objective": "...", "strategy": "...", "suggested_speech": "..." },
+  "suggested_quick_message_shortcut": null,
   "live_corrections": [{ "severity": "warning", "message": "..." }],
   "system_actions": [],
   "facts_memory": { "conversation_summary": "...", "procedures_interested": [], "client_pain_points": [], "budget_or_price_mentioned": null, "preferred_days_or_unit": null, "current_objection": null }
@@ -4530,12 +4841,104 @@ Ações válidas em "system_actions" (só inclua se realmente faltar no CRM): se
       if (expectedChecklist.length > 0) {
         const aiDoneMap = new Map(rawChecklist.map((c) => [c.id, Boolean(c.done)]));
         const prevDoneSet = new Set(currentSalesState.completed_checklist_ids || []);
-        structuredData.current_stage_checklist = expectedChecklist.map((item) => ({
-          id: item.id,
-          label: item.label,
-          required: item.required !== false,
-          done: Boolean(aiDoneMap.get(item.id) || prevDoneSet.has(item.id)),
-        }));
+        structuredData.current_stage_checklist = expectedChecklist.map((item) => {
+          const itemTextNorm = normalizeQuickMessageText(`${item.id} ${item.label}`);
+          const linkedQm = allRequiredQmStatuses.find((qm) => {
+            const scNoSlash = normalizeQuickMessageText(qm.shortcut.replace(/^\//, ""));
+            return scNoSlash.length >= 4 && itemTextNorm.includes(scNoSlash);
+          });
+          let done = Boolean(aiDoneMap.get(item.id) || prevDoneSet.has(item.id));
+          if (linkedQm) {
+            const requiresReply = /aguardar\s+respost|respondid/i.test(item.label);
+            done = requiresReply ? linkedQm.sent && linkedQm.clientRepliedAfter : linkedQm.sent;
+          }
+          return {
+            id: item.id,
+            label: item.label,
+            required: item.required !== false,
+            done,
+          };
+        });
+      }
+
+      // Hidratação determinística de Mensagem Rápida Obrigatória (garante texto integral oficial sem cortes do LLM)
+      const rawSuggestedShortcut = String(
+        (structuredData as any).suggested_quick_message_shortcut || "",
+      ).trim();
+      delete (structuredData as any).suggested_quick_message_shortcut;
+
+      let matchedSuggestedQm: RequiredQuickMessageStatus | undefined;
+      if (rawSuggestedShortcut) {
+        const normShortcut = rawSuggestedShortcut.startsWith("/")
+          ? rawSuggestedShortcut.toLowerCase()
+          : `/${rawSuggestedShortcut.toLowerCase()}`;
+        matchedSuggestedQm = allRequiredQmStatuses.find(
+          (q) => q.shortcut.toLowerCase() === normShortcut,
+        );
+      }
+
+      // Se a IA citou o atalho na diretiva ou fala mas esqueceu de preencher suggested_quick_message_shortcut
+      if (!matchedSuggestedQm && allRequiredQmStatuses.length > 0) {
+        const directiveAndSpeech = `${structuredData.tactical_suggestion?.objective || ""} ${structuredData.tactical_suggestion?.suggested_speech || ""}`.toLowerCase();
+        matchedSuggestedQm = allRequiredQmStatuses.find(
+          (q) => !q.sent && directiveAndSpeech.includes(q.shortcut.toLowerCase()),
+        );
+      }
+
+      // Garante ordem estrita: não sugere uma mensagem rápida posterior (ex: /cadastro)
+      // se uma anterior obrigatória (ex: /preavaliacao) ainda não foi enviada ou ainda aguarda resposta
+      if (matchedSuggestedQm && !matchedSuggestedQm.sent) {
+        const matchedIdx = allRequiredQmStatuses.findIndex(
+          (q) => q.shortcut.toLowerCase() === matchedSuggestedQm!.shortcut.toLowerCase(),
+        );
+        const earlierUnfinished =
+          matchedIdx > 0
+            ? allRequiredQmStatuses
+                .slice(0, matchedIdx)
+                .find((q) => !q.sent || !q.clientRepliedAfter)
+            : undefined;
+
+        if (earlierUnfinished) {
+          // Se a anterior ainda nem foi enviada, prioriza enviar a anterior primeiro;
+          // se já foi enviada e aguarda resposta do cliente, não atropela sugerindo a próxima
+          matchedSuggestedQm = !earlierUnfinished.sent ? earlierUnfinished : undefined;
+        }
+      }
+
+      if (matchedSuggestedQm && !matchedSuggestedQm.sent) {
+        structuredData.suggested_quick_message = {
+          shortcut: matchedSuggestedQm.shortcut,
+          name: matchedSuggestedQm.name,
+          required: true,
+        };
+        if (structuredData.tactical_suggestion) {
+          structuredData.tactical_suggestion.suggested_speech = matchedSuggestedQm.content;
+        }
+      } else {
+        structuredData.suggested_quick_message = null;
+      }
+
+      // Aviso determinístico (sem penalizar nota!) se a vendedora pulou mensagem rápida obrigatória antes do cadastro/fechamento
+      const skippedQmWarning = detectSkippedRequiredQuickMessageWarning(
+        allRequiredQmStatuses,
+        fullConversationChronological,
+      );
+      if (skippedQmWarning) {
+        const firstPending = allRequiredQmStatuses.find((s) => !s.sent);
+        const alreadyMentioned = (structuredData.live_corrections || []).some((c) => {
+          const msgNorm = normalizeQuickMessageText(c.message || "");
+          return (
+            (firstPending && msgNorm.includes(normalizeQuickMessageText(firstPending.shortcut.replace(/^\//, "")))) ||
+            msgNorm.includes("questionario de saude") ||
+            msgNorm.includes("pre-avaliacao")
+          );
+        });
+        if (!alreadyMentioned) {
+          structuredData.live_corrections = [
+            { severity: "warning", message: skippedQmWarning },
+            ...(structuredData.live_corrections || []),
+          ];
+        }
       }
 
       // Garante que pendências reais de cadastro (nome, origem, unidade) sempre apareçam no checklist

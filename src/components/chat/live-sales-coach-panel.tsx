@@ -810,11 +810,27 @@ export function LiveSalesCoachPanel({
 
             {/* Balão limpo da mensagem pronta */}
             <div className="flex-1 min-h-[88px] min-w-0 overflow-y-auto overflow-x-hidden my-3 bg-background border border-amber-500/20 rounded-2xl p-3 text-[13px] leading-relaxed text-foreground select-text shadow-2xs break-words whitespace-pre-wrap">
-              <div className="flex items-center gap-1 text-[10px] font-medium text-muted-foreground mb-1.5">
-                <MessageSquareText className="h-3 w-3 text-amber-500 shrink-0" />
-                <span>Mande essa mensagem:</span>
+              <div className="flex items-center justify-between gap-1.5 text-[10px] font-medium text-muted-foreground mb-1.5 flex-wrap">
+                <div className="flex items-center gap-1">
+                  <MessageSquareText className="h-3 w-3 text-amber-500 shrink-0" />
+                  <span>
+                    {coachData.suggested_quick_message
+                      ? `Mensagem rápida (${coachData.suggested_quick_message.name || coachData.suggested_quick_message.shortcut}):`
+                      : "Mande essa mensagem:"}
+                  </span>
+                </div>
+                {coachData.suggested_quick_message && (
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-[9px] font-bold text-amber-700 dark:text-amber-300">
+                    {coachData.suggested_quick_message.required ? "Obrigatório · " : ""}
+                    {coachData.suggested_quick_message.shortcut}
+                  </span>
+                )}
               </div>
-              &ldquo;{coachData.tactical_suggestion.suggested_speech}&rdquo;
+              {coachData.suggested_quick_message ? (
+                coachData.tactical_suggestion.suggested_speech
+              ) : (
+                <>&ldquo;{coachData.tactical_suggestion.suggested_speech}&rdquo;</>
+              )}
             </div>
 
             {/* Botão Principal grande e satisfatório */}

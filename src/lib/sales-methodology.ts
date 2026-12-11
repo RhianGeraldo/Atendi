@@ -22,7 +22,16 @@ export interface SalesFunnelStepConfig {
   forbidden_actions?: string[];
   advance_criteria?: string;
   example_scripts?: string[];
+  required_quick_messages?: string[];
   context_modules?: SalesStepContextModules;
+}
+
+export interface RequiredQuickMessageStatus {
+  shortcut: string;
+  name: string;
+  content: string;
+  sent: boolean;
+  clientRepliedAfter: boolean;
 }
 
 export interface ConversationSalesState {
@@ -295,6 +304,17 @@ export function normalizeSalesFunnelSteps(rawSteps: any): SalesFunnelStepConfig[
         ? s.example_scripts.map((x: any) => String(x || "").trim()).filter(Boolean)
         : matchingDefault?.example_scripts || [];
 
+      const required_quick_messages: string[] = Array.isArray(s.required_quick_messages)
+        ? Array.from(
+            new Set(
+              s.required_quick_messages
+                .map((x: any) => String(x || "").trim())
+                .filter(Boolean)
+                .map((sc: string) => (sc.startsWith("/") ? sc : `/${sc}`)),
+            ),
+          )
+        : matchingDefault?.required_quick_messages || [];
+
       // Infere módulos de contexto pelo título ou posição no funil
       const isCommercialTitle =
         /proposta|ancoragem|pre[çc]o|oferta|obje|fechamento|pagamento|agenda/i.test(titleNorm);
@@ -334,6 +354,7 @@ export function normalizeSalesFunnelSteps(rawSteps: any): SalesFunnelStepConfig[
             ? s.advance_criteria.trim()
             : matchingDefault?.advance_criteria || "",
         example_scripts,
+        required_quick_messages,
         context_modules,
       };
     });
@@ -462,8 +483,16 @@ export function buildDynamicStagePrompt(params: {
   state: ConversationSalesState;
   fastTrackDetected?: boolean;
   sellerName?: string;
+  requiredQuickMessages?: RequiredQuickMessageStatus[];
 }): DynamicStagePromptResult {
-  const { mode, steps, state, fastTrackDetected = false, sellerName = "Vendedora" } = params;
+  const {
+    mode,
+    steps,
+    state,
+    fastTrackDetected = false,
+    sellerName = "Vendedora",
+    requiredQuickMessages = [],
+  } = params;
 
   const currentIdxRaw = steps.findIndex((s) => s.id === state.current_step_id);
   const activeStepIdx = currentIdxRaw >= 0 ? currentIdxRaw : 0;
@@ -568,9 +597,35 @@ export function buildDynamicStagePrompt(params: {
     );
   }
 
+  if (requiredQuickMessages.length > 0) {
+    const qmLines = requiredQuickMessages.map((qm, idx) => {
+      const statusLabel = qm.sent
+        ? qm.clientRepliedAfter
+          ? "✅ ENVIADA E RESPONDIDA"
+          : "⏳ ENVIADA (aguardando resposta do cliente)"
+        : "⬜ PENDENTE (OBRIGATÓRIO ENVIAR)";
+      return `  ${idx + 1}. [${statusLabel}] ${qm.shortcut} (${qm.name})`;
+    });
+    const nextPendingQm = requiredQuickMessages.find((qm) => !qm.sent);
+    const waitingReplyQm = requiredQuickMessages.find((qm) => qm.sent && !qm.clientRepliedAfter);
+    blocks.push(
+      `MENSAGENS RÁPIDAS OBRIGATÓRIAS NO FECHAMENTO (SIGA NA ORDEM EXATA — NUNCA PULE NEM NO FAST-TRACK):`,
+      qmLines.join("\n"),
+      nextPendingQm
+        ? `→ PRÓXIMA MENSAGEM RÁPIDA OBRIGATÓRIA PENDENTE: ${nextPendingQm.shortcut} (${nextPendingQm.name}).${
+            waitingReplyQm
+              ? ` Antes de enviar ${nextPendingQm.shortcut}, aguarde o cliente responder "${waitingReplyQm.shortcut}" (${waitingReplyQm.name}).`
+              : ` Quando o cliente aceitar/demonstrar intenção de fechar, indique enviar ${nextPendingQm.shortcut} preenchendo "suggested_quick_message_shortcut": "${nextPendingQm.shortcut}" com o texto oficial integral.`
+          }`
+        : `→ Todas as mensagens rápidas obrigatórias já foram enviadas nesta conversa.`,
+    );
+  }
+
   if (isFastTrack) {
     blocks.push(
-      `⚡ MODO FAST-TRACK DETECTADO: O cliente deu sinal forte de compra/fechamento agora! Não trave com perguntas burocráticas — acolha, peça o nome de forma leve (se faltar) e conduza diretamente para a proposta/fechamento.`,
+      requiredQuickMessages.some((qm) => !qm.sent)
+        ? `⚡ MODO FAST-TRACK DETECTADO: O cliente deu sinal forte de compra/fechamento agora! Conduza direto para o fechamento, MAS NUNCA pule as MENSAGENS RÁPIDAS OBRIGATÓRIAS listadas acima.`
+        : `⚡ MODO FAST-TRACK DETECTADO: O cliente deu sinal forte de compra/fechamento agora! Não trave com perguntas burocráticas — acolha, peça o nome de forma leve (se faltar) e conduza diretamente para a proposta/fechamento.`,
     );
   }
 
