@@ -483,6 +483,57 @@ async function handleListOpportunities(companyId: string, url: URL): Promise<Res
   });
 }
 
+async function resolveOwnerId({
+  companyId,
+  ownerId,
+  ownerBelleCode,
+  ownerName,
+}: {
+  companyId: string;
+  ownerId?: string | null;
+  ownerBelleCode?: string | null;
+  ownerName?: string | null;
+}): Promise<{ id: string | null; name: string | null }> {
+  const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  if (typeof ownerId === "string" && uuidRegex.test(ownerId.trim())) {
+    const { data } = await supabaseAdmin
+      .from("profiles")
+      .select("id, name")
+      .eq("company_id", companyId)
+      .eq("id", ownerId.trim())
+      .maybeSingle();
+    if (data?.id) return { id: data.id, name: data.name || null };
+  }
+
+  const cleanCode = String(ownerBelleCode || "").trim().toLowerCase();
+  if (cleanCode) {
+    const { data: byCode } = await (supabaseAdmin as any)
+      .from("profiles")
+      .select("id, name, belle_user_code")
+      .eq("company_id", companyId)
+      .not("belle_user_code", "is", null);
+
+    const matched = (byCode || []).find(
+      (p: any) => String(p.belle_user_code || "").trim().toLowerCase() === cleanCode,
+    );
+    if (matched?.id) return { id: matched.id, name: matched.name || null };
+  }
+
+  const cleanName = String(ownerName || "").trim();
+  if (cleanName.length >= 3) {
+    const { data: byName } = await supabaseAdmin
+      .from("profiles")
+      .select("id, name")
+      .eq("company_id", companyId)
+      .ilike("name", cleanName)
+      .limit(1)
+      .maybeSingle();
+    if (byName?.id) return { id: byName.id, name: byName.name || null };
+  }
+
+  return { id: null, name: cleanName || null };
+}
+
 /**
  * POST /api/crm/opportunities (alias /api/crm/cards) — cria um card no funil/etapa
  */
@@ -528,6 +579,12 @@ async function handleCreateOpportunity(
     });
 
     const finalUnitId = resolvedUnitId || contact.unit_id || null;
+    const resolvedOwner = await resolveOwnerId({
+      companyId: auth.companyId,
+      ownerId: body.owner_id,
+      ownerBelleCode: body.owner_belle_code || body.applicator_belle_code,
+      ownerName: body.owner_name || body.applicator_name,
+    });
     const resolvedConversationId =
       body.conversation_id ||
       (await resolveLatestConversationId({
@@ -572,6 +629,7 @@ async function handleCreateOpportunity(
             if (body.value !== undefined) updates.value = numericValue;
             if (body.notes !== undefined) updates.notes = body.notes;
             if (finalUnitId) updates.unit_id = finalUnitId;
+            if (resolvedOwner.id) updates.owner_id = resolvedOwner.id;
             if (resolvedConversationId && !existingOpp.conversation_id) {
               updates.conversation_id = resolvedConversationId;
             }
@@ -632,7 +690,7 @@ async function handleCreateOpportunity(
         value: numericValue,
         status: "open",
         notes: body.notes ? String(body.notes) : null,
-        owner_id: body.owner_id || null,
+        owner_id: resolvedOwner.id,
         expected_close_date: body.expected_close_date || null,
         conversation_id: resolvedConversationId,
         stage_entered_at: nowIso,
@@ -650,7 +708,7 @@ async function handleCreateOpportunity(
       .insert({
         opportunity_id: opportunity.id,
         action_type: "created",
-        description: `Card criado via API externa (${auth.keyName}) no funil "${pipeline.name}", etapa "${stage.name}".`,
+        description: `Card criado via API externa (${auth.keyName}) no funil "${pipeline.name}", etapa "${stage.name}"${resolvedOwner.name ? ` • Responsável: ${resolvedOwner.name}` : ""}.`,
       })
       .then(() => {})
       .catch(() => {});

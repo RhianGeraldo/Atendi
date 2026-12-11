@@ -569,7 +569,7 @@ export const settingsTools: McpToolDefinition[] = [
   {
     name: "listar_usuarios_empresa",
     description:
-      "Lista os membros e colaboradores da equipe cadastrados na empresa com seus cargos, departamentos e emails.",
+      "Lista os membros e colaboradores da equipe cadastrados na empresa com seus cargos, departamentos, emails e código do Belle.",
     security: {
       minRole: "manager",
     },
@@ -580,13 +580,18 @@ export const settingsTools: McpToolDefinition[] = [
           type: "boolean",
           description: "Se true, filtra apenas colaboradores com perfil de atendente (agent).",
         },
+        codigo_belle: {
+          type: "string",
+          description:
+            "Opcional: filtra pelo código/login exato do usuário no Belle Software (case-insensitive).",
+        },
       },
     },
     handler: async (args: any, context: McpContext) => {
       let query = supabaseAdmin
         .from("profiles")
         .select(
-          "id, name, email, role, active, department_id, has_matriz_access, departments!profiles_department_id_fkey(name), company_roles:custom_role_id(name, base_role), user_units(units(id, name))",
+          "id, name, email, role, active, department_id, has_matriz_access, belle_user_code, departments!profiles_department_id_fkey(name), company_roles:custom_role_id(name, base_role), user_units(units(id, name))",
         )
         .eq("company_id", context.companyId)
         .order("name", { ascending: true });
@@ -598,10 +603,23 @@ export const settingsTools: McpToolDefinition[] = [
       const { data: users, error } = await query;
       if (error) throw new Error(`Erro ao buscar usuários: ${error.message}`);
 
-      const formatted = (users || []).map((u: any) => ({
+      const filtroCodigoBelle =
+        typeof args?.codigo_belle === "string" ? args.codigo_belle.trim().toLowerCase() : "";
+
+      const filteredUsers = filtroCodigoBelle
+        ? (users || []).filter(
+            (u: any) =>
+              String(u.belle_user_code || "")
+                .trim()
+                .toLowerCase() === filtroCodigoBelle,
+          )
+        : users || [];
+
+      const formatted = filteredUsers.map((u: any) => ({
         id: u.id,
         nome: u.name,
         email: u.email,
+        codigo_belle: u.belle_user_code || null,
         papel: u.role,
         cargo_personalizado: u.company_roles?.name || null,
         departamento: u.departments?.name || "Sem departamento",
@@ -653,6 +671,11 @@ export const settingsTools: McpToolDefinition[] = [
           type: "string",
           description: "ID (UUID) do cargo personalizado da empresa, se houver.",
         },
+        codigo_belle: {
+          type: "string",
+          description:
+            "Código/login do usuário no Belle Software (opcional). Vincula automaticamente atendimentos da cabine (Belle Copilot) e oportunidades de revenda no CRM.",
+        },
       },
       required: ["nome", "email"],
     },
@@ -670,6 +693,10 @@ export const settingsTools: McpToolDefinition[] = [
       const departmentId = optionalRef(args?.departamento_id) ?? null;
       const customRoleId = optionalRef(args?.cargo_personalizado_id) ?? null;
       const hasMatriz = Boolean(args?.acesso_matriz);
+      const belleUserCode =
+        typeof args?.codigo_belle === "string" && args.codigo_belle.trim()
+          ? args.codigo_belle.trim()
+          : null;
       await validateTeamRefs(context.companyId, { unitIds, departmentId, customRoleId });
 
       // E-mail já usado: não puxa a pessoa de outra empresa nem duplica
@@ -721,6 +748,7 @@ export const settingsTools: McpToolDefinition[] = [
           has_matriz_access: hasMatriz,
           department_id: departmentId,
           custom_role_id: customRoleId,
+          belle_user_code: belleUserCode,
         } as any);
         if (profErr) throw new Error(`Falha ao criar o perfil: ${profErr.message}`);
         await saveTeamLinks(userId, { unitIds, departmentId });
@@ -731,7 +759,14 @@ export const settingsTools: McpToolDefinition[] = [
 
       return {
         sucesso: true,
-        usuario: { id: userId, nome: name, email, papel: role, acesso_matriz: hasMatriz },
+        usuario: {
+          id: userId,
+          nome: name,
+          email,
+          codigo_belle: belleUserCode,
+          papel: role,
+          acesso_matriz: hasMatriz,
+        },
         senha_temporaria: password,
         instrucoes:
           "Repasse e-mail e senha temporária à pessoa em particular. Ela entra pela tela de login do Atendi e, no primeiro acesso, o sistema pede para criar a própria senha (também dá para trocar no ícone de chave, ao lado de Sair).",
@@ -741,7 +776,7 @@ export const settingsTools: McpToolDefinition[] = [
   {
     name: "atualizar_usuario_equipe",
     description:
-      "Altera um usuário da empresa: nome, papel, unidades, acesso à Matriz, departamento, cargo, ativar/desativar, ou gera uma nova senha temporária (para quem esqueceu a senha). Só envie os campos que mudam.",
+      "Altera um usuário da empresa: nome, papel, unidades, acesso à Matriz, departamento, cargo, código do Belle, ativar/desativar, ou gera uma nova senha temporária (para quem esqueceu a senha). Só envie os campos que mudam.",
     security: USER_ADMIN_SECURITY,
     inputSchema: {
       type: "object",
@@ -751,6 +786,11 @@ export const settingsTools: McpToolDefinition[] = [
           description: "ID (UUID) do usuário (use listar_usuarios_empresa).",
         },
         nome: { type: "string", description: "Novo nome." },
+        codigo_belle: {
+          type: "string",
+          description:
+            "Código/login do usuário no Belle Software (Belle Copilot), ou 'nenhum'/string vazia para remover o vínculo.",
+        },
         papel: {
           type: "string",
           enum: [...TEAM_ROLES],
@@ -830,6 +870,11 @@ export const settingsTools: McpToolDefinition[] = [
       const updates: Record<string, any> = {};
       if (typeof args?.nome === "string" && args.nome.trim().length >= 2)
         updates.name = args.nome.trim();
+      if (args?.codigo_belle !== undefined) {
+        const rawCode = String(args.codigo_belle ?? "").trim();
+        updates.belle_user_code =
+          !rawCode || rawCode.toLowerCase() === "nenhum" ? null : rawCode;
+      }
       if (role) updates.role = role;
       if (typeof args?.acesso_matriz === "boolean") updates.has_matriz_access = args.acesso_matriz;
       if (departmentId !== undefined) updates.department_id = departmentId;

@@ -17,6 +17,7 @@ export default defineConfig({
       allowedHosts: true,
     },
     optimizeDeps: {
+      include: ['@radix-ui/react-dropdown-menu', '@tanstack/react-router'],
       exclude: ['@ffmpeg/ffmpeg', '@ffmpeg/util']
     }
   },

@@ -91,6 +91,12 @@ export default {
         return await handleCrmApi(request);
       }
 
+      // API REST da Cabine (Telemetria, Transcrição e Auditoria de Aplicadoras via Belle Copilot)
+      if (url.pathname === '/api/cabin' || url.pathname.startsWith('/api/cabin/')) {
+        const { handleCabinApi } = await import('./lib/server/cabin-api');
+        return await handleCabinApi(request);
+      }
+
       // Webhooks padronizados
       if (url.pathname === '/api/webhooks/evogo' && request.method === 'POST') {
         return await handleEvogoWebhook(request);

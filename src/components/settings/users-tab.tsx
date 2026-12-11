@@ -86,6 +86,7 @@ export function UsersTab() {
   // Edit User Modal State
   const [editingUser, setEditingUser] = useState<any>(null);
   const [editName, setEditName] = useState("");
+  const [editBelleUserCode, setEditBelleUserCode] = useState("");
   const [editDepartments, setEditDepartments] = useState<string[]>([]);
   const [editRoleValue, setEditRoleValue] = useState<string>("agent");
   const [editActive, setEditActive] = useState<boolean>(true);
@@ -98,6 +99,7 @@ export function UsersTab() {
   const [newUserName, setNewUserName] = useState("");
   const [newUserEmail, setNewUserEmail] = useState("");
   const [newUserPassword, setNewUserPassword] = useState("");
+  const [newUserBelleCode, setNewUserBelleCode] = useState("");
   const [newUserRole, setNewUserRole] = useState("agent");
   const [newUserCustomRole, setNewUserCustomRole] = useState<string>("none");
   const [newUserUnits, setNewUserUnits] = useState<string[]>([]);
@@ -111,7 +113,7 @@ export function UsersTab() {
     queryFn: async () => {
       const { data, error } = await supabase
         .from("profiles")
-        .select("id, name, email, role, online, current_status, active, department_id, has_matriz_access, custom_role_id, allowed_menus, custom_role:company_roles(id, name, allowed_menus, base_role), departments!profiles_department_id_fkey(name), user_departments(department_id), user_units(unit_id, role)")
+        .select("id, name, email, role, online, current_status, active, department_id, has_matriz_access, custom_role_id, allowed_menus, belle_user_code, custom_role:company_roles(id, name, allowed_menus, base_role), departments!profiles_department_id_fkey(name), user_departments(department_id), user_units(unit_id, role)")
         .eq("company_id", activeCompanyId!);
       if (error) throw error;
       return data;
@@ -130,6 +132,7 @@ export function UsersTab() {
   const openEditModal = (u: any) => {
     setEditingUser(u);
     setEditName(u.name || "");
+    setEditBelleUserCode(u.belle_user_code || "");
     const existingDeptIds = Array.from(
       new Set([
         ...(u.department_id ? [u.department_id] : []),
@@ -157,9 +160,10 @@ export function UsersTab() {
       const primaryDepartmentId = editDepartments[0] || null;
       const hasMatrizAccess = editUnits.includes("matriz");
 
-      // 1. Atualizar profiles (nome, cargo, custom_role_id, allowed_menus, department_id, matriz, active)
+      // 1. Atualizar profiles (nome, cargo, custom_role_id, allowed_menus, department_id, matriz, active, belle_user_code)
       const updates: Record<string, any> = {
         name: editName.trim(),
+        belle_user_code: editBelleUserCode.trim() || null,
         role: baseRole as any,
         active: editActive,
         custom_role_id: customRoleId,
@@ -308,13 +312,16 @@ export function UsersTab() {
           if (pErr) throw pErr;
         }
 
-        // Persiste custom_role_id e department_id no perfil caso tenham sido selecionados
+        // Persiste custom_role_id, department_id e belle_user_code no perfil caso tenham sido informados
         const profileUpdates: Record<string, any> = {};
         if (newUserCustomRole && newUserCustomRole !== "none") {
           profileUpdates.custom_role_id = newUserCustomRole;
         }
         if (newUserDepartment && newUserDepartment !== "none") {
           profileUpdates.department_id = newUserDepartment;
+        }
+        if (newUserBelleCode.trim()) {
+          profileUpdates.belle_user_code = newUserBelleCode.trim();
         }
         if (Object.keys(profileUpdates).length > 0) {
           const { error: profErr } = await supabase
@@ -346,6 +353,7 @@ export function UsersTab() {
       setNewUserName("");
       setNewUserEmail("");
       setNewUserPassword("");
+      setNewUserBelleCode("");
       setNewUserRole("agent");
       setNewUserCustomRole("none");
       setNewUserUnits([]);
@@ -372,6 +380,9 @@ export function UsersTab() {
             }
             if (newUserDepartment && newUserDepartment !== "none") {
               existingUpdates.department_id = newUserDepartment;
+            }
+            if (newUserBelleCode.trim()) {
+              existingUpdates.belle_user_code = newUserBelleCode.trim();
             }
             if (Object.keys(existingUpdates).length > 0) {
               await supabase.from("profiles").update(existingUpdates).eq("id", existingProfile.id);
@@ -544,7 +555,14 @@ export function UsersTab() {
                             <span>{u.name}</span>
                             {isSelf && <Badge variant="outline" className="ml-1 text-[10px]">Você</Badge>}
                           </div>
-                          <div className="text-xs text-muted-foreground pl-3.5">{u.email}</div>
+                          <div className="text-xs text-muted-foreground pl-3.5 flex items-center gap-2 flex-wrap">
+                            <span>{u.email}</span>
+                            {(u as any).belle_user_code && (
+                              <Badge variant="outline" className="text-[10px] py-0 px-1.5 font-mono bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/25">
+                                Belle: {(u as any).belle_user_code}
+                              </Badge>
+                            )}
+                          </div>
                         </td>
                         <td className="p-4">
                           {isActive ? (
@@ -710,6 +728,17 @@ export function UsersTab() {
               <p className="text-xs text-muted-foreground">O funcionário poderá alterar depois (mínimo 6 caracteres).</p>
             </div>
             <div className="space-y-2">
+              <Label>Código / Login no Belle (Opcional)</Label>
+              <Input
+                value={newUserBelleCode}
+                onChange={e => setNewUserBelleCode(e.target.value)}
+                placeholder="Ex.: aplicadora.ana ou 123"
+              />
+              <p className="text-xs text-muted-foreground">
+                Vincula automaticamente os atendimentos da cabine (Belle Copilot) e métricas de revenda a este usuário.
+              </p>
+            </div>
+            <div className="space-y-2">
               <Label>Departamento Principal</Label>
               <Select value={newUserDepartment} onValueChange={setNewUserDepartment}>
                 <SelectTrigger>
@@ -814,6 +843,18 @@ export function UsersTab() {
                 className="bg-muted text-muted-foreground cursor-not-allowed"
               />
               <p className="text-[11px] text-muted-foreground">O endereço de e-mail é a chave de login e não pode ser alterado.</p>
+            </div>
+
+            <div className="space-y-2">
+              <Label>Código / Login no Belle (Opcional)</Label>
+              <Input
+                value={editBelleUserCode}
+                onChange={(e) => setEditBelleUserCode(e.target.value)}
+                placeholder="Ex.: aplicadora.ana ou código do usuário no Belle"
+              />
+              <p className="text-[11px] text-muted-foreground">
+                Usado pelo Belle Copilot (Modo Cabine) para vincular sessões, oportunidades de revenda e auditoria IA a este usuário.
+              </p>
             </div>
 
             <div className="space-y-2">

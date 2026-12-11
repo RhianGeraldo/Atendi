@@ -43,10 +43,13 @@ import {
   PieChart as PieIcon,
   Percent,
   Filter,
-  Activity
+  Activity,
+  Sparkles
 } from "lucide-react";
 
 import { supabase } from "@/integrations/supabase/client";
+import { UserCoachAuditTab } from "@/components/reports/user-coach-audit-tab";
+import { CabinAuditTab } from "@/components/reports/cabin-audit-tab";
 import { useAuth } from "@/lib/auth-context";
 import { useActiveCompany } from "@/lib/active-company-context";
 import { useUnit } from "@/lib/unit-context";
@@ -124,6 +127,7 @@ function ReportsPage() {
   const preset = search.preset || "30d";
   const selectedPipelineId = search.pipelineId || "all";
 
+  const { profile } = useAuth();
   const { activeCompanyId } = useActiveCompany();
   const { selectedUnitId } = useUnit();
 
@@ -917,7 +921,7 @@ function ReportsPage() {
 
       {/* Main Tabbed Analytics Views */}
       <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
-        <TabsList className="grid w-full grid-cols-2 md:grid-cols-4 h-10">
+        <TabsList className="grid w-full grid-cols-2 md:grid-cols-6 h-auto md:h-10">
           <TabsTrigger value="conversations" className="gap-1.5 text-xs sm:text-sm">
             <MessageSquare className="h-4 w-4" />
             Atendimentos
@@ -934,6 +938,20 @@ function ReportsPage() {
             <CheckSquare className="h-4 w-4" />
             Tarefas & Equipe
           </TabsTrigger>
+          {(profile?.role === "super_admin" ||
+            profile?.role === "admin_company" ||
+            profile?.role === "manager") && (
+            <>
+              <TabsTrigger value="ai_audit" className="gap-1.5 text-xs sm:text-sm">
+                <Sparkles className="h-4 w-4 text-primary" />
+                Auditoria IA
+              </TabsTrigger>
+              <TabsTrigger value="cabin_audit" className="gap-1.5 text-xs sm:text-sm">
+                <Sparkles className="h-4 w-4 text-amber-500" />
+                Auditoria Cabine
+              </TabsTrigger>
+            </>
+          )}
         </TabsList>
 
         {/* TAB 1: ATENDIMENTOS & COMUNICAÇÃO */}
@@ -1654,6 +1672,33 @@ function ReportsPage() {
             </Card>
           </div>
         </TabsContent>
+
+        {/* TAB 5: AUDITORIA IA POR USUÁRIO */}
+        {(profile?.role === "super_admin" ||
+          profile?.role === "admin_company" ||
+          profile?.role === "manager") &&
+          activeCompanyId && (
+            <>
+              <TabsContent value="ai_audit" className="space-y-6">
+                <UserCoachAuditTab
+                  companyId={activeCompanyId}
+                  selectedUnitId={selectedUnitId}
+                  canDelete={
+                    profile?.role === "super_admin" || profile?.role === "admin_company"
+                  }
+                />
+              </TabsContent>
+              <TabsContent value="cabin_audit" className="space-y-6">
+                <CabinAuditTab
+                  companyId={activeCompanyId}
+                  selectedUnitId={selectedUnitId}
+                  canDelete={
+                    profile?.role === "super_admin" || profile?.role === "admin_company"
+                  }
+                />
+              </TabsContent>
+            </>
+          )}
       </Tabs>
     </div>
   );
