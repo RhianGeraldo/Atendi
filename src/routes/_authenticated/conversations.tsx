@@ -465,22 +465,58 @@ function ConversationsPage() {
 
   const PAGE_SIZE = 20;
 
-  const {
-    data: conversationsData,
-    fetchNextPage,
-    hasNextPage,
-    isFetchingNextPage,
-    isFetching: isConvFetching,
-  } = useInfiniteQuery({
-    queryKey: [
-      "conversations",
+  type ConversationsQueryFilters = {
+    companyId: string | null | undefined;
+    tab: TabType;
+    unitId: string | null | undefined;
+    userId: string | undefined;
+    role: string | undefined;
+    departmentId: string | null | undefined;
+    departmentIds: string;
+    search: string;
+    instanceFilter: string;
+    departmentFilter: string;
+    agentFilter: string;
+    unreadOnly: boolean;
+    aiFilter: "all" | "active" | "human";
+    channelFilter: "all" | "whatsapp" | "instagram" | "messenger";
+    tagFilter: string;
+    contactTypeFilter: "all" | "lead" | "client";
+    radarOnly: boolean;
+    instancesKey: string | undefined;
+    myUnitsKey: string | undefined;
+  };
+
+  const conversationsFilters: ConversationsQueryFilters = useMemo(
+    () => ({
+      companyId: activeCompanyId,
+      tab,
+      unitId: selectedUnitId,
+      userId: profile?.id,
+      role: profile?.role,
+      departmentId: profile?.department_id,
+      departmentIds: profile?.department_ids?.join(",") || "",
+      search: debouncedSearch,
+      instanceFilter,
+      departmentFilter,
+      agentFilter,
+      unreadOnly,
+      aiFilter,
+      channelFilter,
+      tagFilter,
+      contactTypeFilter,
+      radarOnly,
+      instancesKey: instances?.map((i: any) => i.id).join(","),
+      myUnitsKey: myUnits?.join(","),
+    }),
+    [
       activeCompanyId,
       tab,
       selectedUnitId,
       profile?.id,
       profile?.role,
       profile?.department_id,
-      profile?.department_ids?.join(",") || "",
+      profile?.department_ids,
       debouncedSearch,
       instanceFilter,
       departmentFilter,
@@ -491,16 +527,26 @@ function ConversationsPage() {
       tagFilter,
       contactTypeFilter,
       radarOnly,
-      instances?.map((i: any) => i.id).join(","),
-      myUnits?.join(","),
+      instances,
+      myUnits,
     ],
+  );
+
+  const {
+    data: conversationsData,
+    fetchNextPage,
+    hasNextPage,
+    isFetchingNextPage,
+    isFetching: isConvFetching,
+  } = useInfiniteQuery({
+    queryKey: ["conversations", conversationsFilters] as const,
     initialPageParam: 0,
     queryFn: async ({ pageParam = 0 }) => {
       const from = pageParam as number;
       const to = from + PAGE_SIZE - 1;
 
       const selectString =
-        "id, channel, status, last_message_at, started_at, tags, unread_count, last_message_preview, department_id, assigned_agent_id, unit_id, whatsapp_instance_id, current_session_id, ai_active, ai_agent_id, radar_status, radar_last_alert_at, contact:contacts!inner(id,name,phone,email,avatar_url:profile_picture_url,tags,instagram_username,whatsapp_lid,instagram_id,company_id,is_blocked,source,source_details,unit_id,contact_type,became_client_at), department:departments(name), assigned_agent:profiles!conversations_assigned_agent_id_fkey(name), ai_agent:ai_agents(name), unit:units(name,color,custom_variables), whatsapp_instance:whatsapp_instances(name)";
+        "id, channel, remote_id, status, last_message_at, started_at, tags, unread_count, last_message_preview, department_id, assigned_agent_id, unit_id, whatsapp_instance_id, current_session_id, ai_active, ai_agent_id, radar_status, radar_last_alert_at, contact:contacts!inner(id,name,phone,email,avatar_url:profile_picture_url,tags,instagram_username,whatsapp_lid,instagram_id,company_id,is_blocked,source,source_details,unit_id,contact_type,became_client_at), department:departments(name), assigned_agent:profiles!conversations_assigned_agent_id_fkey(name), ai_agent:ai_agents(name), unit:units(name,color,custom_variables), whatsapp_instance:whatsapp_instances(name)";
 
       // Mesmos filtros para a página e para as conversas esperando resposta
       const buildQuery = () => {
@@ -511,7 +557,9 @@ function ConversationsPage() {
         }
         query = query.not("contact.is_blocked", "is", true);
 
-        if (selectedUnitId && selectedUnitId !== "all") {
+        if (selectedUnitId === "matriz") {
+          query = query.is("unit_id", null);
+        } else if (selectedUnitId && selectedUnitId !== "all") {
           query = query.eq("unit_id", selectedUnitId);
         } else {
           query = applyUnitScope(query);
@@ -572,6 +620,13 @@ function ConversationsPage() {
           query = query.or("phone.like.120363%,phone.like.%-%,phone.like.%@g.us%", {
             foreignTable: "contact",
           });
+        } else {
+          // Exclui grupos já no SQL para que grupos não consumam slots da paginação de 20 itens
+          query = query.or("remote_id.is.null,remote_id.not.like.%@g.us%");
+          query = query.or(
+            "phone.is.null,and(phone.not.like.120363%,phone.not.like.%@g.us%)",
+            { foreignTable: "contact" },
+          );
         }
 
         // Server-side status filter for non-group tabs
@@ -594,20 +649,32 @@ function ConversationsPage() {
         } else if (tab === "active" || tab === "resolved") {
           query = query.eq("status", tab);
           if (profile?.role === "manager") {
-            if (deptInFilter) {
-              query = query.or(`${deptInFilter},assigned_agent_id.eq.${profile.id}`);
+            if (tab === "active") {
+              if (deptInFilter) {
+                query = query.or(
+                  `${deptInFilter},department_id.is.null,assigned_agent_id.eq.${profile.id}`,
+                );
+              } else {
+                query = query.or(`assigned_agent_id.eq.${profile.id},department_id.is.null`);
+              }
             } else {
-              query = query.or(`assigned_agent_id.eq.${profile.id},department_id.is.null`);
+              if (deptInFilter) {
+                query = query.or(`${deptInFilter},assigned_agent_id.eq.${profile.id}`);
+              } else {
+                query = query.or(`assigned_agent_id.eq.${profile.id},department_id.is.null`);
+              }
             }
           } else if (profile?.role !== "admin_company" && profile?.role !== "super_admin") {
             if (tab === "active") {
-              // Em andamento: atendente vê conversas atribuídas a ele OU sem atendente (ex: disparos/outbound)
+              // Em andamento: atendente vê conversas atribuídas a ele OU sem atendente (ex: disparos/outbound) do seu depto/geral
               if (deptInFilter) {
                 query = query.or(
                   `assigned_agent_id.eq.${profile?.id},and(assigned_agent_id.is.null,or(${deptInFilter},department_id.is.null))`,
                 );
               } else {
-                query = query.or(`assigned_agent_id.eq.${profile?.id},assigned_agent_id.is.null`);
+                query = query.or(
+                  `assigned_agent_id.eq.${profile?.id},and(assigned_agent_id.is.null,department_id.is.null)`,
+                );
               }
             } else {
               query = query.eq("assigned_agent_id", profile?.id ?? "");
@@ -626,13 +693,17 @@ function ConversationsPage() {
       let rows = (data ?? []) as unknown as ConvRow[];
 
       // Prioridade de atendimento: traz na primeira página as conversas mais críticas que aguardam resposta
-      // limitadas a um teto seguro (top 30) para evitar o download massivo de centenas de registros com 6 JOINs
+      // Filtra em lotes via buildQuery() antes de aplicar o teto de 30, para que grupos ou conversas
+      // de outra aba/atendente não consumam o limite e escondam atendimentos prioritários da aba atual.
       if (from === 0 && activeCompanyId && tab !== "groups" && tab !== "resolved") {
         const { data: awaiting, error: awaitingErr } = await (supabase as any).rpc(
           "conversations_awaiting_reply",
           {
             p_company_id: activeCompanyId,
-            p_unit_id: selectedUnitId && selectedUnitId !== "all" ? selectedUnitId : null,
+            p_unit_id:
+              selectedUnitId && selectedUnitId !== "all" && selectedUnitId !== "matriz"
+                ? selectedUnitId
+                : null,
           },
         );
         if (awaitingErr) {
@@ -654,16 +725,35 @@ function ConversationsPage() {
             return ta - tb; // Quem aguarda há mais tempo primeiro
           });
 
-          const missing = awaitingSorted
+          const allMissing = awaitingSorted
             .map((a) => a.conversation_id)
-            .filter((id) => !pageIds.has(id))
-            .slice(0, 30); // Limite das top 30 prioritárias
+            .filter((id) => !pageIds.has(id));
 
-          if (missing.length > 0) {
-            const { data: extra, error: extraErr } = await buildQuery().in("id", missing);
-            if (!extraErr && extra) {
-              rows = rows.concat(extra as unknown as ConvRow[]);
+          const collectedExtra: ConvRow[] = [];
+          const PRIORITY_LIMIT = 30;
+          const CHUNK_SIZE = 100;
+          const MAX_SCAN = 500;
+
+          for (
+            let i = 0;
+            i < Math.min(allMissing.length, MAX_SCAN) && collectedExtra.length < PRIORITY_LIMIT;
+            i += CHUNK_SIZE
+          ) {
+            const chunk = allMissing.slice(i, i + CHUNK_SIZE);
+            const { data: extra, error: extraErr } = await buildQuery().in("id", chunk);
+            if (!extraErr && extra && extra.length > 0) {
+              const filteredExtra = (extra as unknown as ConvRow[]).filter(
+                (c) => !isGroupConversation(c),
+              );
+              for (const item of filteredExtra) {
+                collectedExtra.push(item);
+                if (collectedExtra.length >= PRIORITY_LIMIT) break;
+              }
             }
+          }
+
+          if (collectedExtra.length > 0) {
+            rows = rows.concat(collectedExtra);
           }
         }
       }
@@ -803,7 +893,7 @@ function ConversationsPage() {
     queryFn: async () => {
       if (!selectedId) return null;
       const selectString =
-        "id, channel, status, last_message_at, started_at, tags, unread_count, last_message_preview, department_id, assigned_agent_id, unit_id, whatsapp_instance_id, current_session_id, ai_active, ai_agent_id, radar_status, radar_last_alert_at, contact:contacts!inner(id,name,phone,email,avatar_url:profile_picture_url,tags,instagram_username,whatsapp_lid,instagram_id,company_id,is_blocked,source,source_details,unit_id,contact_type,became_client_at), department:departments(name), assigned_agent:profiles!conversations_assigned_agent_id_fkey(name), ai_agent:ai_agents(name), unit:units(name,color,custom_variables), whatsapp_instance:whatsapp_instances(name)";
+        "id, channel, remote_id, status, last_message_at, started_at, tags, unread_count, last_message_preview, department_id, assigned_agent_id, unit_id, whatsapp_instance_id, current_session_id, ai_active, ai_agent_id, radar_status, radar_last_alert_at, contact:contacts!inner(id,name,phone,email,avatar_url:profile_picture_url,tags,instagram_username,whatsapp_lid,instagram_id,company_id,is_blocked,source,source_details,unit_id,contact_type,became_client_at), department:departments(name), assigned_agent:profiles!conversations_assigned_agent_id_fkey(name), ai_agent:ai_agents(name), unit:units(name,color,custom_variables), whatsapp_instance:whatsapp_instances(name)";
       const { data, error } = await supabase
         .from("conversations")
         .select(selectString)
@@ -844,28 +934,80 @@ function ConversationsPage() {
     }
   }, [directSelectedConv?.id, selectedId, searchConvId, searchTab]);
 
-  const { data: unreadCounts } = useQuery({
-    queryKey: [
-      "unread-counts",
-      activeCompanyId,
-      selectedUnitId,
-      profile?.id,
-      profile?.department_id,
+  type UnreadCountsQueryFilters = {
+    companyId: string | null | undefined;
+    unitId: string | null | undefined;
+    userId: string | undefined;
+    departmentId: string | null | undefined;
+    departmentIds: string;
+    instanceFilter: string;
+    search: string;
+    departmentFilter: string;
+    agentFilter: string;
+    slaFilter: "all" | "breached" | "warning" | "ok";
+    slaTick: number;
+    unreadOnly: boolean;
+    aiFilter: "all" | "active" | "human";
+    channelFilter: "all" | "whatsapp" | "instagram" | "messenger";
+    tagFilter: string;
+    contactTypeFilter: "all" | "lead" | "client";
+    radarOnly: boolean;
+    instancesKey: string | undefined;
+    myUnitsKey: string | undefined;
+  };
+
+  const unreadCountsFilters: UnreadCountsQueryFilters = useMemo(
+    () => ({
+      companyId: activeCompanyId,
+      unitId: selectedUnitId,
+      userId: profile?.id,
+      departmentId: profile?.department_id,
+      departmentIds: profile?.department_ids?.join(",") || "",
       instanceFilter,
-      debouncedSearch,
+      search: debouncedSearch,
       departmentFilter,
       agentFilter,
       slaFilter,
-      slaFilter !== "all" ? slaTick : 0,
+      slaTick: slaFilter !== "all" ? slaTick : 0,
       unreadOnly,
       aiFilter,
       channelFilter,
       tagFilter,
       contactTypeFilter,
       radarOnly,
-      instances?.map((i: any) => i.id).join(","),
-      myUnits?.join(","),
+      instancesKey: instances?.map((i: any) => i.id).join(","),
+      myUnitsKey: myUnits?.join(","),
+    }),
+    [
+      activeCompanyId,
+      selectedUnitId,
+      profile?.id,
+      profile?.department_id,
+      profile?.department_ids,
+      instanceFilter,
+      debouncedSearch,
+      departmentFilter,
+      agentFilter,
+      slaFilter,
+      slaTick,
+      unreadOnly,
+      aiFilter,
+      channelFilter,
+      tagFilter,
+      contactTypeFilter,
+      radarOnly,
+      instances,
+      myUnits,
     ],
+  );
+
+  const unreadCountsQueryKey = useMemo(
+    () => ["unread-counts", unreadCountsFilters] as const,
+    [unreadCountsFilters],
+  );
+
+  const { data: unreadCounts } = useQuery({
+    queryKey: unreadCountsQueryKey,
     staleTime: 60 * 1000,
     refetchOnWindowFocus: false,
     placeholderData: (previousData) => previousData,
@@ -940,7 +1082,7 @@ function ConversationsPage() {
       }
 
       let selectString =
-        "id, status, unread_count, started_at, last_message_at, last_message_preview, department_id, assigned_agent_id, whatsapp_instance_id, contact:contacts!inner(id, phone, name, company_id, is_blocked), unit_id";
+        "id, channel, remote_id, status, unread_count, started_at, last_message_at, last_message_preview, department_id, assigned_agent_id, whatsapp_instance_id, contact:contacts!inner(id, phone, name, company_id, is_blocked), unit_id";
 
       if (debouncedSearch) {
         selectString = selectString.replace("contact:contacts(", "contact:contacts!inner(");
@@ -961,7 +1103,9 @@ function ConversationsPage() {
         }
         query = query.not("contact.is_blocked", "is", true);
 
-        if (selectedUnitId && selectedUnitId !== "all") {
+        if (selectedUnitId === "matriz") {
+          query = query.is("unit_id", null);
+        } else if (selectedUnitId && selectedUnitId !== "all") {
           query = query.eq("unit_id", selectedUnitId);
         } else {
           query = applyUnitScope(query);
@@ -1030,17 +1174,7 @@ function ConversationsPage() {
         const { data, error } = await fetchAllPages(build);
         if (error) {
           console.warn("[Conversations] unread-counts query warning:", error);
-          const cached = qc.getQueryData<typeof counts>([
-            "unread-counts",
-            activeCompanyId,
-            selectedUnitId,
-            profile?.id,
-            profile?.department_id,
-            instanceFilter,
-            debouncedSearch,
-            departmentFilter,
-            agentFilter,
-          ]);
+          const cached = qc.getQueryData<typeof counts>(unreadCountsQueryKey);
           return cached || counts;
         }
 
@@ -1084,7 +1218,8 @@ function ConversationsPage() {
             }
           } else {
             const isManager = profile?.role === "manager";
-            const isMyDept = c.department_id === profile?.department_id;
+            const userDeptIds = getUserDepartmentIds(profile);
+            const isMyDept = Boolean(c.department_id && userDeptIds.includes(c.department_id));
             const isGeneral = !c.department_id;
             const isAssignedToMe = c.assigned_agent_id === profile?.id;
 
@@ -1102,7 +1237,7 @@ function ConversationsPage() {
             if (c.status === "active") {
               const canSeeActive =
                 isAdmin ||
-                (isManager && isMyDept) ||
+                (isManager && (isMyDept || isGeneral)) ||
                 isAssignedToMe ||
                 (!c.assigned_agent_id && (isMyDept || isGeneral));
               if (canSeeActive && !activeSeen.has(dedupKey)) {
@@ -1112,7 +1247,10 @@ function ConversationsPage() {
               }
             }
             if (c.status === "resolved") {
-              const canSeeResolved = isAdmin || (isManager && isMyDept) || isAssignedToMe;
+              const canSeeResolved =
+                isAdmin ||
+                (isManager && (isMyDept || (userDeptIds.length === 0 && isGeneral))) ||
+                isAssignedToMe;
               if (canSeeResolved && !resolvedSeen.has(dedupKey)) {
                 resolvedSeen.add(dedupKey);
                 counts.resolved.total++;
@@ -1135,15 +1273,21 @@ function ConversationsPage() {
     (conv: ConvRow, queryKey: unknown[]): boolean => {
       if (!conv || !queryKey || queryKey[0] !== "conversations") return false;
 
-      const queryCompanyId = queryKey[1] as string | undefined;
-      const queryTab = queryKey[2] as TabType;
-      const queryUnitId = queryKey[3] as string | undefined;
-      const querySearch = queryKey[7] as string | undefined;
-      const queryInstanceFilter = queryKey[8] as string | null | undefined;
-      const queryDepartmentFilter = queryKey[9] as string | null | undefined;
-      const queryAgentFilter = queryKey[10] as string | null | undefined;
+      const filters = queryKey[1] as ConversationsQueryFilters | undefined;
+      if (!filters || typeof filters !== "object") return false;
 
-      // 1. Empresa
+      const queryCompanyId = filters.companyId;
+      const queryTab = filters.tab;
+      const queryUnitId = filters.unitId;
+      const querySearch = filters.search;
+      const queryInstanceFilter = filters.instanceFilter;
+      const queryDepartmentFilter = filters.departmentFilter;
+      const queryAgentFilter = filters.agentFilter;
+
+      // 1. Empresa e contato bloqueado
+      if (conv.contact?.is_blocked) {
+        return false;
+      }
       if (
         queryCompanyId &&
         conv.contact?.company_id &&
@@ -1162,9 +1306,13 @@ function ConversationsPage() {
         if (conv.status !== queryTab) return false;
       }
 
-      // 3. Unidade
-      if (queryUnitId && queryUnitId !== "all") {
+      // 3. Unidade e escopo
+      if (queryUnitId === "matriz") {
+        if (conv.unit_id) return false;
+      } else if (queryUnitId && queryUnitId !== "all") {
         if (conv.unit_id !== queryUnitId) return false;
+      } else if (!canAccessConvScope(conv.unit_id)) {
+        return false;
       }
 
       // 4. Instância (filtro do usuário)
@@ -1186,29 +1334,69 @@ function ConversationsPage() {
         }
       }
 
-      // 7. Busca (filtro do usuário)
+      // 7. Filtros estendidos (não lidas, IA, canal, etiqueta, tipo de contato, radar)
+      if (filters.unreadOnly && !(conv.unread_count && conv.unread_count > 0)) {
+        return false;
+      }
+      if (filters.aiFilter === "active" && !conv.ai_active) {
+        return false;
+      }
+      if (filters.aiFilter === "human" && conv.ai_active) {
+        return false;
+      }
+      if (filters.channelFilter && filters.channelFilter !== "all") {
+        if (conv.channel !== filters.channelFilter) return false;
+      }
+      if (filters.tagFilter && filters.tagFilter !== "all") {
+        const contactTags = Array.isArray(conv.contact?.tags) ? conv.contact.tags : [];
+        if (!contactTags.includes(filters.tagFilter)) return false;
+      }
+      if (filters.contactTypeFilter && filters.contactTypeFilter !== "all") {
+        if (conv.contact?.contact_type !== filters.contactTypeFilter) return false;
+      }
+      if (filters.radarOnly && conv.radar_status !== "active") {
+        return false;
+      }
+
+      // 8. Busca (filtro do usuário)
       if (querySearch && querySearch.trim()) {
         const term = querySearch.toLowerCase().trim();
         const name = conv.contact?.name?.toLowerCase() || "";
-        const phone = conv.contact?.phone || "";
-        if (!name.includes(term) && !phone.includes(term)) return false;
+        const phone = conv.contact?.phone?.toLowerCase() || "";
+        const lid = conv.contact?.whatsapp_lid?.toLowerCase() || "";
+        if (!name.includes(term) && !phone.includes(term) && !lid.includes(term)) return false;
       }
 
-      // 8. Permissões de não-admin
-      if (!isAdmin && profile) {
+      // 9. Permissões de não-admin (suporta múltiplos departamentos via getUserDepartmentIds)
+      if (!isAdmin && profile && queryTab !== "groups") {
         const isManager = profile.role === "manager";
-        const userDeptId = profile.department_id;
+        const userDeptIds = getUserDepartmentIds(profile);
         const isAssignedToMe = conv.assigned_agent_id === profile.id;
-        const isMyDept = userDeptId && conv.department_id === userDeptId;
+        const isMyDept = Boolean(conv.department_id && userDeptIds.includes(conv.department_id));
         const isGeneral = !conv.department_id;
 
         if (isManager) {
-          if (userDeptId && conv.department_id !== userDeptId && !isAssignedToMe) {
-            return false;
+          if (queryTab === "active") {
+            if (userDeptIds.length > 0 && !isMyDept && !isGeneral && !isAssignedToMe) {
+              return false;
+            }
+          } else if (queryTab === "waiting") {
+            if (!isAssignedToMe && !(!conv.assigned_agent_id && (isGeneral || isMyDept))) {
+              return false;
+            }
+          } else if (queryTab === "resolved") {
+            if (userDeptIds.length > 0 && !isMyDept && !isAssignedToMe) {
+              return false;
+            }
+            if (userDeptIds.length === 0 && !isGeneral && !isAssignedToMe) {
+              return false;
+            }
           }
         } else {
           if (queryTab === "waiting") {
-            if (!isGeneral && !isMyDept && !isAssignedToMe) return false;
+            if (!isAssignedToMe && !(!conv.assigned_agent_id && (isGeneral || isMyDept))) {
+              return false;
+            }
           } else if (queryTab === "active") {
             if (!isAssignedToMe && !(!conv.assigned_agent_id && (isMyDept || isGeneral))) {
               return false;
@@ -1221,7 +1409,7 @@ function ConversationsPage() {
 
       return true;
     },
-    [isAdmin, instances, profile],
+    [isAdmin, profile, myUnits],
   );
 
   const updateConversationInCache = useCallback(
@@ -1351,7 +1539,7 @@ function ConversationsPage() {
     async (convId: string, preferredStatus?: TabType) => {
       try {
         const selectString =
-          "id, channel, status, last_message_at, started_at, tags, unread_count, last_message_preview, department_id, assigned_agent_id, unit_id, whatsapp_instance_id, current_session_id, ai_active, ai_agent_id, radar_status, radar_last_alert_at, contact:contacts!inner(id,name,phone,email,avatar_url:profile_picture_url,tags,instagram_username,whatsapp_lid,instagram_id,company_id,is_blocked,source,source_details,unit_id,contact_type,became_client_at), department:departments(name), assigned_agent:profiles!conversations_assigned_agent_id_fkey(name), ai_agent:ai_agents(name), unit:units(name,color,custom_variables), whatsapp_instance:whatsapp_instances(name)";
+          "id, channel, remote_id, status, last_message_at, started_at, tags, unread_count, last_message_preview, department_id, assigned_agent_id, unit_id, whatsapp_instance_id, current_session_id, ai_active, ai_agent_id, radar_status, radar_last_alert_at, contact:contacts!inner(id,name,phone,email,avatar_url:profile_picture_url,tags,instagram_username,whatsapp_lid,instagram_id,company_id,is_blocked,source,source_details,unit_id,contact_type,became_client_at), department:departments(name), assigned_agent:profiles!conversations_assigned_agent_id_fkey(name), ai_agent:ai_agents(name), unit:units(name,color,custom_variables), whatsapp_instance:whatsapp_instances(name)";
 
         const { data, error } = await supabase
           .from("conversations")
@@ -1360,6 +1548,10 @@ function ConversationsPage() {
           .maybeSingle();
 
         if (error || !data) return null;
+
+        if ((data as any).contact?.is_blocked) {
+          return null;
+        }
 
         if (
           activeCompanyId &&
@@ -1374,26 +1566,36 @@ function ConversationsPage() {
           return null;
         }
 
-        // Permissão por departamento e atribuição
-        if (!isAdmin) {
+        // Permissão por departamento e atribuição (suporta múltiplos departamentos)
+        const isGroupRow = isGroupConversation(data as any);
+        if (!isAdmin && !isGroupRow) {
           const convDeptId = (data as any).department_id;
           const assignedId = (data as any).assigned_agent_id;
-          const userDeptId = profile?.department_id;
+          const userDeptIds = getUserDepartmentIds(profile);
           const isAssignedToMe = assignedId === profile?.id;
-          const isMyDept = userDeptId && convDeptId === userDeptId;
+          const isMyDept = Boolean(convDeptId && userDeptIds.includes(convDeptId));
           const isGeneral = !convDeptId;
 
           const isManager = profile?.role === "manager";
+          const status = (data as any).status || "waiting";
           if (isManager) {
-            if (userDeptId && convDeptId !== userDeptId && !isAssignedToMe) {
-              return null;
+            if (status === "active") {
+              if (userDeptIds.length > 0 && !isMyDept && !isGeneral && !isAssignedToMe) {
+                return null;
+              }
+            } else if (status === "waiting") {
+              if (!isAssignedToMe && !(!assignedId && (isGeneral || isMyDept))) {
+                return null;
+              }
+            } else if (status === "resolved") {
+              if (userDeptIds.length > 0 && !isMyDept && !isAssignedToMe) return null;
+              if (userDeptIds.length === 0 && !isGeneral && !isAssignedToMe) return null;
             }
           } else {
-            const status = (data as any).status || "waiting";
             if (status === "waiting") {
-              if (!isGeneral && !isMyDept && !isAssignedToMe) return null;
+              if (!isAssignedToMe && !(!assignedId && (isGeneral || isMyDept))) return null;
             } else if (status === "active") {
-              if (!isAssignedToMe && !isGeneral && !isMyDept) return null;
+              if (!isAssignedToMe && !(!assignedId && (isMyDept || isGeneral))) return null;
             } else if (status === "resolved") {
               if (!isAssignedToMe) return null;
             }
@@ -1427,7 +1629,10 @@ function ConversationsPage() {
 
         updateConversationInCache(
           convId,
-          { ...fullConv, status: targetStatus as any },
+          {
+            ...fullConv,
+            status: targetStatus === "groups" ? fullConv.status : (targetStatus as any),
+          },
           {
             moveToTop: true,
             status: targetStatus,
@@ -1450,60 +1655,75 @@ function ConversationsPage() {
       unreadDiff: number,
       matchingConv?: ConvRow | null,
     ) => {
-      qc.setQueriesData({ queryKey: ["unread-counts"] }, (oldData: any, query: any) => {
-        if (!oldData) return oldData;
+      const queries = qc.getQueriesData({ queryKey: ["unread-counts"] });
+      queries.forEach(([queryKey, oldData]: [unknown, any]) => {
+        if (!oldData) return;
 
         // Se uma conversa foi especificada, valida se ela realmente pertence aos filtros ativos desta query específica
-        if (matchingConv && query?.queryKey) {
-          const qUnit = query.queryKey[2] as string | undefined;
-          const qInstance = query.queryKey[5] as string | undefined;
-          const qSearch = query.queryKey[6] as string | undefined;
-          const qDept = query.queryKey[7] as string | undefined;
-          const qAgent = query.queryKey[8] as string | undefined;
+        const filters = Array.isArray(queryKey)
+          ? (queryKey[1] as UnreadCountsQueryFilters | undefined)
+          : undefined;
+        if (matchingConv && filters && typeof filters === "object") {
+          const qUnit = filters.unitId;
+          const qInstance = filters.instanceFilter;
+          const qSearch = filters.search;
+          const qDept = filters.departmentFilter;
+          const qAgent = filters.agentFilter;
 
-          // Se a query filtra por unidade e a conversa não bate
-          if (qUnit && qUnit !== "all" && matchingConv.unit_id && matchingConv.unit_id !== qUnit) {
-            return oldData;
+          if (qUnit === "matriz") {
+            if (matchingConv.unit_id) return;
+          } else if (qUnit && qUnit !== "all" && matchingConv.unit_id !== qUnit) {
+            return;
           }
-
-          // Se a query filtra por instância e não bate
           if (
             qInstance &&
             qInstance !== "all" &&
-            matchingConv.whatsapp_instance_id &&
             matchingConv.whatsapp_instance_id !== qInstance
           ) {
-            return oldData;
+            return;
           }
-
-          // Se a query filtra por busca e o contato não bate com o termo
           if (qSearch && qSearch.trim()) {
             const term = qSearch.toLowerCase().trim();
             const name = matchingConv.contact?.name?.toLowerCase() || "";
-            const phone = matchingConv.contact?.phone || "";
-            if (!name.includes(term) && !phone.includes(term)) {
-              return oldData;
+            const phone = matchingConv.contact?.phone?.toLowerCase() || "";
+            const lid = matchingConv.contact?.whatsapp_lid?.toLowerCase() || "";
+            if (!name.includes(term) && !phone.includes(term) && !lid.includes(term)) {
+              return;
             }
           }
-
-          // Se a query filtra por departamento e não bate
-          if (
-            qDept &&
-            qDept !== "all" &&
-            matchingConv.department_id &&
-            matchingConv.department_id !== qDept
-          ) {
-            return oldData;
+          if (qDept && qDept !== "all" && matchingConv.department_id !== qDept) {
+            return;
           }
-
-          // Se a query filtra por atendente e não bate
           if (qAgent && qAgent !== "all") {
             if (qAgent === "unassigned") {
-              if (matchingConv.assigned_agent_id) return oldData;
+              if (matchingConv.assigned_agent_id) return;
             } else if (matchingConv.assigned_agent_id !== qAgent) {
-              return oldData;
+              return;
             }
           }
+          if (filters.aiFilter === "active" && !matchingConv.ai_active) return;
+          if (filters.aiFilter === "human" && matchingConv.ai_active) return;
+          if (
+            filters.channelFilter &&
+            filters.channelFilter !== "all" &&
+            matchingConv.channel !== filters.channelFilter
+          ) {
+            return;
+          }
+          if (filters.tagFilter && filters.tagFilter !== "all") {
+            const contactTags = Array.isArray(matchingConv.contact?.tags)
+              ? matchingConv.contact.tags
+              : [];
+            if (!contactTags.includes(filters.tagFilter)) return;
+          }
+          if (
+            filters.contactTypeFilter &&
+            filters.contactTypeFilter !== "all" &&
+            matchingConv.contact?.contact_type !== filters.contactTypeFilter
+          ) {
+            return;
+          }
+          if (filters.radarOnly && matchingConv.radar_status !== "active") return;
         }
 
         const newData = { ...oldData };
@@ -1513,7 +1733,7 @@ function ConversationsPage() {
             unread: Math.max(0, newData[tabKey].unread + unreadDiff),
           };
         }
-        return newData;
+        qc.setQueryData(queryKey as any, newData);
       });
     },
     [qc],
@@ -1610,19 +1830,31 @@ function ConversationsPage() {
                     });
                 }
 
-                if ((oldConv as ConvRow).status !== updatedConv.status) {
-                  handleConversationStatusChangeInCache(
-                    oldConv as ConvRow,
-                    (oldConv as ConvRow).status,
-                    updatedConv.status,
-                  );
-                }
-
-                const unreadDiff =
-                  (updatedConv.unread_count || 0) - ((oldConv as ConvRow).unread_count || 0);
-                if (unreadDiff !== 0) {
-                  const tabKey = isGroup ? "groups" : updatedConv.status || "active";
-                  updateUnreadCountsInCache(tabKey, 0, unreadDiff, oldConv as ConvRow);
+                const mergedConv = { ...(oldConv as ConvRow), ...updatedConv };
+                const oldStatus = (oldConv as ConvRow).status;
+                const newStatus = updatedConv.status;
+                if (oldStatus !== newStatus) {
+                  if (!isGroup) {
+                    updateUnreadCountsInCache(
+                      oldStatus,
+                      -1,
+                      -((oldConv as ConvRow).unread_count || 0),
+                      oldConv as ConvRow,
+                    );
+                    updateUnreadCountsInCache(
+                      newStatus,
+                      1,
+                      updatedConv.unread_count || 0,
+                      mergedConv,
+                    );
+                  }
+                } else {
+                  const unreadDiff =
+                    (updatedConv.unread_count || 0) - ((oldConv as ConvRow).unread_count || 0);
+                  if (unreadDiff !== 0) {
+                    const tabKey = isGroup ? "groups" : updatedConv.status || "active";
+                    updateUnreadCountsInCache(tabKey, 0, unreadDiff, mergedConv);
+                  }
                 }
               } else {
                 // Conversa não estava no cache: busca de forma atômica e posiciona no topo
@@ -1634,7 +1866,15 @@ function ConversationsPage() {
                 fetchAndInjectConversation(newConv.id, newConv.status || "waiting").then(
                   (injected) => {
                     if (injected) {
-                      updateUnreadCountsInCache("waiting", 1, newConv.unread_count || 1, newConv);
+                      const tabKey = isGroupConversation(injected)
+                        ? "groups"
+                        : injected.status || "waiting";
+                      updateUnreadCountsInCache(
+                        tabKey,
+                        1,
+                        injected.unread_count || 0,
+                        injected,
+                      );
                     }
                   },
                 );
@@ -1658,23 +1898,32 @@ function ConversationsPage() {
               const newPages = oldData.pages.map((page: any) => {
                 if (!page?.rows) return page;
                 let pageChanged = false;
-                const newRows = page.rows.map((c: any) => {
-                  const cid = c.contact_id || c.contacts?.id;
-                  if (cid !== updatedContact.id) return c;
+                const newRows: any[] = [];
+                for (const c of page.rows) {
+                  const cid = c.contact?.id || c.contact_id;
+                  if (cid !== updatedContact.id) {
+                    newRows.push(c);
+                    continue;
+                  }
                   pageChanged = true;
                   changed = true;
-                  return {
+                  if (updatedContact.is_blocked === true) {
+                    continue;
+                  }
+                  newRows.push({
                     ...c,
-                    contacts: {
-                      ...(c.contacts || {}),
-                      name: updatedContact.name ?? c.contacts?.name,
-                      phone: updatedContact.phone ?? c.contacts?.phone,
-                      profile_picture_url:
-                        updatedContact.profile_picture_url ?? c.contacts?.profile_picture_url,
-                      tags: updatedContact.tags ?? c.contacts?.tags,
+                    contact: {
+                      ...(c.contact || {}),
+                      name: updatedContact.name ?? c.contact?.name,
+                      phone: updatedContact.phone ?? c.contact?.phone,
+                      avatar_url:
+                        updatedContact.profile_picture_url ?? c.contact?.avatar_url,
+                      tags: updatedContact.tags ?? c.contact?.tags,
+                      is_blocked: updatedContact.is_blocked ?? c.contact?.is_blocked,
+                      contact_type: updatedContact.contact_type ?? c.contact?.contact_type,
                     },
-                  };
-                });
+                  });
+                }
                 return pageChanged ? { ...page, rows: newRows } : page;
               });
               return changed ? { ...oldData, pages: newPages } : oldData;
@@ -1922,12 +2171,13 @@ function ConversationsPage() {
       const term = debouncedSearch.toLowerCase().trim();
       list = list.filter((c) => {
         const name = c.contact?.name?.toLowerCase() || "";
-        const phone = c.contact?.phone || "";
-        return name.includes(term) || phone.includes(term);
+        const phone = c.contact?.phone?.toLowerCase() || "";
+        const lid = c.contact?.whatsapp_lid?.toLowerCase() || "";
+        return name.includes(term) || phone.includes(term) || lid.includes(term);
       });
     }
 
-    if (!isAdmin) {
+    if (!isAdmin && tab !== "groups") {
       const userDeptIds = getUserDepartmentIds(profile);
       const isManager = profile?.role === "manager";
 
@@ -1937,13 +2187,24 @@ function ConversationsPage() {
         const isGeneral = !c.department_id;
 
         if (isManager) {
-          if (userDeptIds.length > 0 && !isMyDept && !isAssignedToMe) return false;
+          if (tab === "active") {
+            if (userDeptIds.length > 0 && !isMyDept && !isGeneral && !isAssignedToMe) return false;
+            return true;
+          }
+          if (tab === "waiting") {
+            return isAssignedToMe || (!c.assigned_agent_id && (isGeneral || isMyDept));
+          }
+          if (tab === "resolved") {
+            if (userDeptIds.length > 0 && !isMyDept && !isAssignedToMe) return false;
+            if (userDeptIds.length === 0 && !isGeneral && !isAssignedToMe) return false;
+            return true;
+          }
           return true;
         }
 
         // Atendente
         if (tab === "waiting") {
-          return isGeneral || isMyDept || isAssignedToMe;
+          return isAssignedToMe || (!c.assigned_agent_id && (isGeneral || isMyDept));
         } else if (tab === "active") {
           return isAssignedToMe || (!c.assigned_agent_id && (isMyDept || isGeneral));
         } else if (tab === "resolved") {
@@ -2572,6 +2833,122 @@ function ConversationsPage() {
                 </Button>
                 <AtendiCallsDialer open={dialerOpen} onOpenChange={setDialerOpen} />
               </div>
+
+              {(() => {
+                const chips: Array<{ key: string; label: string; onClear: () => void }> = [];
+                if (unreadOnly) {
+                  chips.push({
+                    key: "unread",
+                    label: "Não lidas",
+                    onClear: () => setUnreadOnly(false),
+                  });
+                }
+                if (radarOnly) {
+                  chips.push({
+                    key: "radar",
+                    label: "Alerta Radar",
+                    onClear: () => setRadarOnly(false),
+                  });
+                }
+                if (agentFilter !== "all") {
+                  const agentLabel =
+                    agentFilter === "unassigned"
+                      ? "Fila Geral"
+                      : agentFilter === profile?.id
+                        ? "Meus"
+                        : agents?.find((a: any) => a.id === agentFilter)?.name || "Atendente";
+                  chips.push({
+                    key: "agent",
+                    label: `Atendente: ${agentLabel}`,
+                    onClear: () => setAgentFilter("all"),
+                  });
+                }
+                if (aiFilter !== "all") {
+                  chips.push({
+                    key: "ai",
+                    label: aiFilter === "active" ? "Com IA" : "Humano",
+                    onClear: () => setAiFilter("all"),
+                  });
+                }
+                if (slaFilter !== "all") {
+                  const slaLabels = {
+                    breached: "SLA Estourado",
+                    warning: "SLA Atenção",
+                    ok: "SLA No Prazo",
+                  } as const;
+                  chips.push({
+                    key: "sla",
+                    label: slaLabels[slaFilter],
+                    onClear: () => setSlaFilter("all"),
+                  });
+                }
+                if (instanceFilter !== "all") {
+                  const inst = instances?.find((i: any) => i.id === instanceFilter);
+                  chips.push({
+                    key: "instance",
+                    label: `Instância: ${inst?.name || inst?.instance_name || "Selecionada"}`,
+                    onClear: () => setInstanceFilter("all"),
+                  });
+                }
+                if (channelFilter !== "all") {
+                  chips.push({
+                    key: "channel",
+                    label: `Canal: ${channelFilter}`,
+                    onClear: () => setChannelFilter("all"),
+                  });
+                }
+                if (departmentFilter !== "all") {
+                  const deptName =
+                    departments?.find((d) => d.id === departmentFilter)?.name || "Departamento";
+                  chips.push({
+                    key: "dept",
+                    label: `Depto: ${deptName}`,
+                    onClear: () => setDepartmentFilter("all"),
+                  });
+                }
+                if (contactTypeFilter !== "all") {
+                  chips.push({
+                    key: "contactType",
+                    label: contactTypeFilter === "lead" ? "Leads" : "Clientes",
+                    onClear: () => setContactTypeFilter("all"),
+                  });
+                }
+                if (tagFilter !== "all") {
+                  chips.push({
+                    key: "tag",
+                    label: `Tag: ${tagFilter}`,
+                    onClear: () => setTagFilter("all"),
+                  });
+                }
+
+                if (chips.length === 0) return null;
+
+                return (
+                  <div className="mt-2 flex flex-wrap items-center gap-1">
+                    {chips.map((chip) => (
+                      <button
+                        key={chip.key}
+                        type="button"
+                        onClick={chip.onClear}
+                        title="Clique para remover filtro"
+                        className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 border border-amber-500/30 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-500/25 transition-colors cursor-pointer max-w-[160px]"
+                      >
+                        <span className="truncate">{chip.label}</span>
+                        <X className="h-2.5 w-2.5 shrink-0" />
+                      </button>
+                    ))}
+                    {chips.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={clearAllFilters}
+                        className="text-[10px] font-medium text-destructive hover:underline px-1 cursor-pointer"
+                      >
+                        Limpar tudo
+                      </button>
+                    )}
+                  </div>
+                );
+              })()}
 
               <Tabs
                 value={tab}
