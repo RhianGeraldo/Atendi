@@ -3,7 +3,11 @@ import { conferirPorta } from "./webhook-auth";
 import { atualizarStatusPeloWebhook } from "./whatsapp-conexao";
 import { getPhoneVariants } from "@/lib/utils";
 import { enqueueAiMessage, scheduleAiMessage } from "./ai-queue";
-import { resolveAiAgentForConversation } from "./ai-generator";
+import {
+  isPlaceholderOrUsername,
+  resolveAiAgentForConversation,
+  sanitizeHumanName,
+} from "./ai-generator";
 import { extractExternalAdReply, processAndCacheAdPreview } from "./ad-preview-cache";
 import { dispatchAutomationEvent } from "./automation-engine";
 import { sendMetaCapiEvent } from "./meta-capi";
@@ -1164,10 +1168,22 @@ export async function processStevoWebhookBody(
           }
         } else {
           // It's a direct contact
-          if (!isFromMe && pushName && pushName !== "Desconhecido") {
+          if (
+            !isFromMe &&
+            pushName &&
+            pushName !== "Desconhecido" &&
+            !isPlaceholderOrUsername(pushName, null, phoneNumber)
+          ) {
             const currentName = targetContact.name;
-            if (currentName === phoneNumber || currentName === "Desconhecido") {
-              updates.name = pushName;
+            if (
+              currentName === phoneNumber ||
+              currentName === "Desconhecido" ||
+              isPlaceholderOrUsername(currentName, null, phoneNumber)
+            ) {
+              const cleanedPush = sanitizeHumanName(pushName);
+              if (cleanedPush.length >= 2) {
+                updates.name = cleanedPush;
+              }
             }
           }
         }
@@ -1195,8 +1211,16 @@ export async function processStevoWebhookBody(
         let newContactName = pushName;
         if (remoteJid.includes("@g.us")) {
           newContactName = groupDefaultName;
-        } else if (isFromMe || !pushName || pushName === "Desconhecido") {
+        } else if (
+          isFromMe ||
+          !pushName ||
+          pushName === "Desconhecido" ||
+          isPlaceholderOrUsername(pushName, null, phoneNumber)
+        ) {
           newContactName = phoneNumber || "Desconhecido";
+        } else {
+          const cleanedPush = sanitizeHumanName(pushName);
+          newContactName = cleanedPush.length >= 2 ? cleanedPush : phoneNumber || "Desconhecido";
         }
 
         const newContact = await insertContactOrFindExisting(

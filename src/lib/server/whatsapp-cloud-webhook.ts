@@ -1,6 +1,10 @@
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { enqueueAiMessage, scheduleAiMessage } from "./ai-queue";
-import { resolveAiAgentForConversation } from "./ai-generator";
+import {
+  isPlaceholderOrUsername,
+  resolveAiAgentForConversation,
+  sanitizeHumanName,
+} from "./ai-generator";
 import { syncCloudTemplates } from "./whatsapp-cloud-api";
 import { v4 as uuidv4 } from "uuid";
 import { getPhoneVariants } from "@/lib/utils";
@@ -536,10 +540,17 @@ async function processIncomingMessage(params: any) {
 
     let newContact;
     try {
+      const safeContactName =
+        !contactName ||
+        contactName === "Desconhecido" ||
+        isPlaceholderOrUsername(contactName, null, phoneWithoutPlus)
+          ? phoneWithoutPlus || "Desconhecido"
+          : sanitizeHumanName(contactName) || phoneWithoutPlus || "Desconhecido";
+
       newContact = await insertContactOrFindExisting(
         {
           company_id: companyId,
-          name: contactName,
+          name: safeContactName,
           phone: phoneWithoutPlus,
           whatsapp_lid: phoneWithoutPlus,
           source: source,

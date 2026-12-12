@@ -50,6 +50,15 @@ function parseCurrencyValue(val: any): number {
  * um identificador técnico, telefone ou placeholder (ex: "deh_machado", "@deh_machado",
  * "rhiangeraldo_", "5533987182083", "Usuário Instagram").
  */
+export function sanitizeHumanName(name: string | null | undefined): string {
+  if (!name) return "";
+  // Remove emojis, símbolos decorativos e caracteres fora de letras/espaços/hífen/apóstrofo
+  return name
+    .replace(/[^\p{L}\s'-]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 export function isPlaceholderOrUsername(
   name: string | null | undefined,
   instagramUsername?: string | null,
@@ -69,8 +78,19 @@ export function isPlaceholderOrUsername(
     if (cleanNameLower === cleanIg || cleanNameLower === `@${cleanIg}`) return true;
   }
 
-  // 3. Placeholders conhecidos de sistema / webhooks
-  const lower = clean.toLowerCase();
+  // 3. Rejeita nomes compostos apenas por emojis, símbolos, pontuação ou menos de 2 letras reais
+  // (ex: "❤️❤️❤️❤️🙏🙏🙏🙏", "...", "✨🌸", "A.", "~")
+  const lettersOnly = clean.replace(/[^\p{L}]/gu, "");
+  if (lettersOnly.length < 2) return true;
+
+  // Se o primeiro token após remover símbolos tiver apenas 1 letra e o nome todo tiver <= 3 letras (ex: "A. B.", "J.")
+  const sanitized = sanitizeHumanName(clean);
+  const tokens = sanitized.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return true;
+  if (tokens[0].length < 2 && lettersOnly.length <= 3) return true;
+
+  // 4. Placeholders conhecidos de sistema / webhooks
+  const lower = sanitized.toLowerCase();
   const placeholders = [
     "usuário instagram",
     "usuario instagram",
@@ -89,7 +109,7 @@ export function isPlaceholderOrUsername(
   ];
   if (placeholders.some((p) => lower === p || lower.startsWith(`${p} `))) return true;
 
-  // 4. É telefone ou sequência numérica (ex: "5533987182083", "+55 33 98718-2083", "(33) 98718-2083")
+  // 5. É telefone ou sequência numérica (ex: "5533987182083", "+55 33 98718-2083", "(33) 98718-2083")
   const digitsOnly = clean.replace(/\D/g, "");
   if (digitsOnly.length >= 8 && clean.replace(/[\d\s+\-().]/g, "").length === 0) {
     return true;
@@ -99,10 +119,101 @@ export function isPlaceholderOrUsername(
     if (digitsOnly === phoneDigits && digitsOnly.length > 0) return true;
   }
 
-  // 5. Handles de Instagram: geralmente não têm espaço e contêm '_' ou terminam com '_' ou números no meio/fim
-  // Nomes reais de pessoas em português não têm '_'
+  // 6. Handles de Instagram: geralmente não têm espaço e contêm '_' ou números no meio/fim
   if (clean.includes("_")) return true;
   if (!clean.includes(" ") && /[a-z]+[0-9]{2,}/i.test(clean)) return true;
+
+  // 7. Perfis claramente comerciais/empresariais ou genéricos no WhatsApp (não são nomes próprios)
+  const normalizedWords = lower
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .split(/\s+/)
+    .filter(Boolean);
+  const businessKeywords = new Set([
+    "loja",
+    "store",
+    "shop",
+    "studio",
+    "estudio",
+    "atelie",
+    "clinica",
+    "salao",
+    "barbearia",
+    "estetica",
+    "oficial",
+    "official",
+    "vendas",
+    "suporte",
+    "atendimento",
+    "financeiro",
+    "comercial",
+    "delivery",
+    "restaurante",
+    "lanchonete",
+    "pizzaria",
+    "academia",
+    "imobiliaria",
+    "consultoria",
+    "servicos",
+    "distribuidora",
+    "farmacia",
+    "mercado",
+    "supermercado",
+    "autopecas",
+    "oficina",
+    "advocacia",
+    "contabilidade",
+    "assessoria",
+    "agencia",
+    "boutique",
+    "modas",
+    "acessorios",
+    "importados",
+    "eletronicos",
+    "informatica",
+    "assistencia",
+    "papelaria",
+    "petshop",
+    "veterinaria",
+    "otica",
+    "joalheria",
+    "padaria",
+    "confeitaria",
+    "doceria",
+    "marmitaria",
+    "acaiteria",
+    "sorveteria",
+    "hortifruti",
+    "acougue",
+    "deposito",
+    "construcao",
+    "transportes",
+    "mudancas",
+    "turismo",
+    "pousada",
+    "eventos",
+    "fotografia",
+    "producoes",
+    "grafica",
+    "personalizados",
+    "floricultura",
+    "artesanato",
+    "despachante",
+    "autoescola",
+    "igreja",
+    "ministerio",
+    "secretaria",
+    "recepcao",
+    "central",
+    "sac",
+    "ltda",
+    "eireli",
+    "adm",
+    "admin",
+  ]);
+  if (normalizedWords.some((w) => businessKeywords.has(w))) {
+    return true;
+  }
 
   return false;
 }
@@ -778,7 +889,8 @@ export async function generateAndSendAiResponse(conversationId: string, companyI
     const contactPhone = conv.contacts?.phone || null;
 
     const isNameInvalid = isPlaceholderOrUsername(rawDbName, instagramUsername, contactPhone);
-    const rawClientName = isNameInvalid ? "" : rawDbName;
+    const cleanedDbName = isNameInvalid ? "" : sanitizeHumanName(rawDbName);
+    const rawClientName = cleanedDbName.length >= 2 ? cleanedDbName : "";
     const clientFirstName = rawClientName ? rawClientName.split(/\s+/)[0] : "";
     const unitName = unitData?.name || "Matriz";
     const companyName = company.name || "";
@@ -931,7 +1043,7 @@ export async function generateAndSendAiResponse(conversationId: string, companyI
         ? `UNIDADE ATUAL DE ATENDIMENTO: ${unitName}`
         : `LOCALIZAÇÃO: Central Geral da Rede (Unidade física ainda não vinculada)`,
       rawClientName
-        ? `NOME DO CLIENTE: ${rawClientName} (Primeiro nome: ${clientFirstName})`
+        ? `NOME NO PERFIL DO CLIENTE: ${rawClientName} (Primeiro nome sugerido: ${clientFirstName})`
         : `NOME DO CLIENTE: Não informado ainda`,
       conv.contacts?.phone ? `TELEFONE DO CLIENTE: ${conv.contacts.phone}` : null,
       channelRaw === "instagram" && (conv.contacts as any)?.instagram_username
@@ -964,7 +1076,10 @@ export async function generateAndSendAiResponse(conversationId: string, companyI
 - Pergunte de forma muito cordial e natural qual cidade/unidade o cliente prefere ou onde deseja ser atendido.
 - Assim que o cliente indicar a cidade (ex: 'Aracruz', 'Linhares', 'Mantena', 'São Mateus', 'Serra'), acione nativamente a ferramenta 'definir_unidade' para fixar o atendimento nesta filial.`,
       rawClientName
-        ? `2. O nome do cliente já é conhecido (${rawClientName}). Trate-o com naturalidade e cordialidade chamando preferencialmente por ${clientFirstName}. NUNCA pergunte 'qual é o seu nome?' ou 'com quem estou falando?'.`
+        ? `2. AVALIAÇÃO OBRIGATÓRIA DO NOME DO CLIENTE: O cadastro atual tem "${rawClientName}" (que frequentemente vem do perfil/apelido do WhatsApp).
+- Se "${rawClientName}" for CLARAMENTE um nome próprio real de pessoa (ex: "Maria", "João Silva", "Ana Paula"), trate o cliente com naturalidade chamando preferencialmente por "${clientFirstName}" e NÃO pergunte o nome novamente.
+- PORÉM, se "${rawClientName}" parecer apelido, brincadeira, objeto, frase, expressão, nome de empresa/loja, iniciais ou qualquer coisa que NÃO seja um nome próprio humano (ex: "Massinha de modelar", "Princesa", "Amor", "Doces da Tia", "Cliente VIP"), NUNCA chame o cliente por esse apelido! Cumprimente com simpatia, PERGUNTE OBRIGATORIAMENTE o nome real da pessoa logo na primeira oportunidade (ex: "Olá! Que alegria receber seu contato ✨ Como posso te chamar?") e, assim que ela responder, acione IMEDIATAMENTE a ferramenta nativa 'atualizar_nome_cliente' para corrigir o cadastro no CRM.
+- Mesmo quando o nome parecer real, se o cliente se apresentar com outro nome durante a conversa, acione 'atualizar_nome_cliente' imediatamente.`
         : `2. O nome do cliente ainda NÃO foi informado no sistema ${
             instagramUsername
               ? `(o identificador '@${instagramUsername.replace(/^@/, "")}' é apenas o @ de perfil do Instagram, NUNCA chame o cliente por este username)`
@@ -1011,6 +1126,8 @@ export async function generateAndSendAiResponse(conversationId: string, companyI
         steps: salesFunnelSteps,
         state: currentSalesState,
         fastTrackDetected,
+        clientNameStatus: rawClientName ? "unverified_profile" : "missing",
+        clientProfileName: rawClientName || undefined,
       });
 
       dynamicStageSection = dynamicStage.promptSection;
@@ -1069,6 +1186,17 @@ export async function generateAndSendAiResponse(conversationId: string, companyI
       systemPromptParts.push(cleanPromptDirective(applyVars(agent.prompt_instructions)));
     if (agent.prompt_extra_info)
       systemPromptParts.push(cleanPromptDirective(applyVars(agent.prompt_extra_info)));
+
+    // Reforço final (alta prioridade por recência) para garantir que a IA nunca pule a coleta/correção do nome real
+    if (!rawClientName) {
+      systemPromptParts.push(
+        `[REGRA FINAL INEGOCIÁVEL — NOME DO CLIENTE]: O nome do cliente ainda NÃO é conhecido. Em sua primeira resposta (antes de qualquer pergunta técnica/comercial de diagnóstico), acolha com simpatia e PERGUNTE o nome real da pessoa (ex: "Como posso te chamar?"). Assim que ela responder o nome, acione 'atualizar_nome_cliente' imediatamente.`,
+      );
+    } else {
+      systemPromptParts.push(
+        `[REGRA FINAL — VALIDAÇÃO DO NOME]: O perfil exibe "${rawClientName}". Se NÃO for claramente um nome próprio real de pessoa (ex: apelido, objeto, frase ou nome de loja), NUNCA chame o cliente por ele — pergunte o nome real primeiro e salve via 'atualizar_nome_cliente'.`,
+      );
+    }
 
     // Roster de colegas multi-agente disponíveis (contexto para a ferramenta delegar_para_outro_agente_ia)
     if (colleagues && colleagues.length > 0) {
@@ -1424,7 +1552,7 @@ export async function generateAndSendAiResponse(conversationId: string, companyI
       function: {
         name: "atualizar_nome_cliente",
         description:
-          "Salva ou atualiza o nome do cliente no cadastro assim que ele se apresentar na conversa.",
+          "Salva ou atualiza o nome real do cliente no cadastro assim que ele informar ou corrigir o nome na conversa (inclusive substituindo apelidos do WhatsApp).",
         parameters: {
           type: "object",
           properties: {
@@ -2039,7 +2167,12 @@ export async function generateAndSendAiResponse(conversationId: string, companyI
 
         for (const opp of openOpps || []) {
           const t = String(opp.title || "").trim();
-          if (!t || /^[\d\s()+-]+$/.test(t)) {
+          if (
+            !t ||
+            /^[\d\s()+-]+$/.test(t) ||
+            (rawDbName && t === rawDbName) ||
+            isPlaceholderOrUsername(t, igUsername, contactPhone)
+          ) {
             await supabaseAdmin
               .from("opportunities")
               .update({ title: cleanName })
@@ -2324,11 +2457,18 @@ export async function generateAndSendAiResponse(conversationId: string, companyI
             .update({ sales_state: nextSalesState as any })
             .eq("id", conv.id);
 
+          const resolvedNameAfterTool = updateClientNameData?.trim() || rawClientName;
           const updatedStage = buildDynamicStagePrompt({
             mode: "autonomous_agent",
             steps: salesFunnelSteps,
             state: nextSalesState,
             fastTrackDetected: nextSalesState.fast_track,
+            clientNameStatus: updateClientNameData
+              ? "confirmed"
+              : resolvedNameAfterTool
+                ? "unverified_profile"
+                : "missing",
+            clientProfileName: resolvedNameAfterTool || undefined,
           });
 
           const rawSalesStrategy = (company.custom_variables as any)?.sales_strategy || null;

@@ -484,6 +484,8 @@ export function buildDynamicStagePrompt(params: {
   fastTrackDetected?: boolean;
   sellerName?: string;
   requiredQuickMessages?: RequiredQuickMessageStatus[];
+  clientNameStatus?: "missing" | "unverified_profile" | "confirmed";
+  clientProfileName?: string;
 }): DynamicStagePromptResult {
   const {
     mode,
@@ -492,6 +494,8 @@ export function buildDynamicStagePrompt(params: {
     fastTrackDetected = false,
     sellerName = "Vendedora",
     requiredQuickMessages = [],
+    clientNameStatus,
+    clientProfileName,
   } = params;
 
   const currentIdxRaw = steps.findIndex((s) => s.id === state.current_step_id);
@@ -514,7 +518,30 @@ export function buildDynamicStagePrompt(params: {
   });
 
   // 2. Micro-passos da etapa atual
-  const checklist = activeStep.checklist || [];
+  const baseChecklist = activeStep.checklist || [];
+  const hasNameChecklistItem = baseChecklist.some((item) =>
+    /nome/i.test(item.label || "") || /nome/i.test(item.id || ""),
+  );
+  const needsNameGate =
+    mode === "autonomous_agent" &&
+    (clientNameStatus === "missing" || clientNameStatus === "unverified_profile");
+
+  // Garante que na Etapa 1 o passo de saber o nome real apareça como #1 obrigatório mesmo quando a empresa customizou a etapa sem checklist
+  const checklist: SalesStepChecklistItem[] =
+    mode === "autonomous_agent" &&
+    activeStepIdx === 0 &&
+    clientNameStatus === "missing" &&
+    !hasNameChecklistItem
+      ? [
+          {
+            id: `${activeStep.id}_nome_real`,
+            label: "Perguntar o nome real do cliente e salvar com atualizar_nome_cliente",
+            required: true,
+          },
+          ...baseChecklist,
+        ]
+      : baseChecklist;
+
   const checklistLines = checklist.map((item, i) => {
     const done = completedChecklistSet.has(item.id);
     const reqTag = item.required !== false ? " [OBRIGATÓRIO]" : " [opcional]";
@@ -541,12 +568,29 @@ export function buildDynamicStagePrompt(params: {
   const shouldInjectStrategy = Boolean(modules.inject_strategy || isFastTrack);
   const shouldInjectPlaybook = Boolean(modules.inject_playbook || isFastTrack);
 
+  const namePriorityBlock =
+    mode === "autonomous_agent" && clientNameStatus === "missing"
+      ? `🚨 PRIORIDADE MÁXIMA #1 (OBRIGATÓRIA ANTES DE QUALQUER OUTRA PERGUNTA DA ETAPA):
+- O nome real do cliente ainda NÃO foi coletado no cadastro.
+- Sua resposta AGORA deve acolher brevemente o motivo do contato e PERGUNTAR OBRIGATORIAMENTE o nome real do cliente (ex: "Olá! Que alegria receber seu contato ✨ Como posso te chamar?").
+- PROIBIDO pular direto para perguntas de diagnóstico (ex: se já fez laser/cera, qual a dor) ou avançar para a Etapa 2 sem antes perguntar o nome!
+- Assim que o cliente responder o nome, acione IMEDIATAMENTE a ferramenta nativa 'atualizar_nome_cliente' e só então siga para a próxima pergunta da etapa.`
+      : mode === "autonomous_agent" &&
+          clientNameStatus === "unverified_profile" &&
+          clientProfileName
+        ? `🔎 VERIFICAÇÃO OBRIGATÓRIA DE NOME (#1 ANTES DE AVANÇAR A ETAPA):
+- O cadastro atual tem "${clientProfileName}" (vindo do perfil do WhatsApp).
+- Se "${clientProfileName}" NÃO for claramente um nome próprio real de pessoa (ex: apelido, objeto, frase, brincadeira como "Massinha de modelar", nome de empresa/loja ou abreviação), NUNCA chame o cliente por esse apelido: trate como nome ausente, pergunte o nome real AGORA como sua ÚNICA pergunta antes de diagnóstico/laser e salve via 'atualizar_nome_cliente' assim que responder.
+- Só pule a pergunta do nome e siga direto para a próxima pergunta da etapa se "${clientProfileName}" for claramente um nome próprio humano real.`
+        : "";
+
   const blocks: string[] = [
     `<processo_de_vendas_ativo>`,
     `MAPA DO FUNIL (${activeStepIdx + 1}/${steps.length}):`,
     mapLines.join("\n"),
     ``,
     `>>> VOCÊ ESTÁ NA ETAPA ${activeStepIdx + 1}: "${activeStep.title}" (id: ${activeStep.id}) <<<`,
+    namePriorityBlock,
     activeStep.sales_technique
       ? `TÉCNICA DE VENDAS DESTA ETAPA: ${activeStep.sales_technique}`
       : "",
@@ -584,6 +628,9 @@ export function buildDynamicStagePrompt(params: {
     blocks.push(
       `REGRAS DE TRANSIÇÃO DE ETAPA (IA DE VENDAS):`,
       `- Conduza o cliente passo a passo pelos itens PENDENTES desta etapa, UMA pergunta curta por mensagem.`,
+      needsNameGate
+        ? `- BLOQUEIO DE NOME NA ETAPA 1: Não avance para a Etapa 2 enquanto o nome real do cliente não tiver sido confirmado/salvo com 'atualizar_nome_cliente' (exceto em Fast-Track explícito de fechamento imediato).`
+        : ``,
       `- Assim que você cumprir os itens obrigatórios desta etapa ou o cliente responder o critério de avanço, ACIONE a ferramenta nativa 'avancar_etapa_vendas' informando os IDs de checklist concluídos e o 'proxima_etapa_id'.`,
       `- FAST-TRACK (LEAD QUENTE): Se o cliente pedir explicitamente para comprar, pagar no Pix/cartão ou fechar um pacote específico AGORA, NÃO trave na burocracia — acione 'avancar_etapa_vendas' com fast_track=true pulando para a etapa de Proposta/Fechamento e conduza direto para a venda.`,
     );
