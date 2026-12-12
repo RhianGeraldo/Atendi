@@ -688,3 +688,486 @@ export function buildDynamicStagePrompt(params: {
     shouldInjectPlaybook,
   };
 }
+
+// ============================================================================
+// MOTOR 2.0: CHECKLIST DE DESCOBERTA + ROTEAMENTO DINÂMICO POR INTENÇÃO
+// ============================================================================
+
+export type ClientIntentId =
+  | "opening_need_name"
+  | "discovery"
+  | "technical_question"
+  | "price_or_proposal"
+  | "objection"
+  | "closing_signal"
+  | "silence_followup";
+
+export interface DetectedConversationIntent {
+  id: ClientIntentId;
+  label: string;
+  reason: string;
+  isObjection: boolean;
+  isFastTrack: boolean;
+  hoursSinceLastMessage: number;
+}
+
+export interface DiscoveryChecklistItem {
+  id: string;
+  label: string;
+  done: boolean;
+  value?: string | null;
+  required?: boolean;
+}
+
+export const INTENT_LABELS: Record<ClientIntentId, string> = {
+  opening_need_name: "Abertura · Coletar Nome",
+  discovery: "Descoberta & Qualificação",
+  technical_question: "Dúvida Clínica / Técnica",
+  price_or_proposal: "Preço & Condições",
+  objection: "Objeção / Hesitação",
+  closing_signal: "Sinal de Fechamento",
+  silence_followup: "Retomada após Silêncio",
+};
+
+/**
+ * Detecta a intenção REAL do momento analisando as mensagens RECENTES do cliente
+ * (nunca deixa um Fast-Track antigo sobrepor uma objeção recente como "vou pensar").
+ */
+export function detectConversationIntent(params: {
+  recentClientMessages: string[];
+  lastMessageAt?: string | null;
+  lastMessageSender?: string | null;
+  hasRealClientName: boolean;
+  agentMsgCount: number;
+  nowMs?: number;
+}): DetectedConversationIntent {
+  const {
+    recentClientMessages,
+    lastMessageAt,
+    lastMessageSender,
+    hasRealClientName,
+    agentMsgCount,
+    nowMs = Date.now(),
+  } = params;
+
+  const recentText = recentClientMessages.join(" ").trim();
+  const lastTwoClientText = recentClientMessages.slice(-2).join(" ").trim();
+  const lastClientText = recentClientMessages[recentClientMessages.length - 1] || "";
+
+  let hoursSinceLastMessage = 0;
+  if (lastMessageAt) {
+    const ts = new Date(lastMessageAt).getTime();
+    if (!isNaN(ts) && ts > 0) {
+      hoursSinceLastMessage = Math.max(0, (nowMs - ts) / (1000 * 60 * 60));
+    }
+  }
+
+  const recentClosingRegex =
+    /(quero\s+(fechar|comprar|contratar|pagar|agendar|come[çc]ar)|manda\s+o\s+(pix|link)|como\s+fa[çc]o\s+pra\s+(fechar|pagar|comprar|agendar)|pode\s+(fechar|mandar\s+o\s+pix|mandar\s+o\s+link|agendar)|tem\s+hor[áa]rio|qual\s+hor[áa]rio|vamos\s+fechar|fechado|vou\s+querer)/i;
+
+  const recentObjectionRegex =
+    /(vou\s+pensar|pensar\s+(mais|um\s+pouco|melhor)|n[ãa]o\s+(vou|quero|posso)\s+(fazer|fechar|iniciar)|ainda\s+n[ãa]o\s+vou|m[êe]s\s+que\s+vem|pr[óo]ximo\s+m[êe]s|deixar\s+pra|depois\s+eu\s+(vejo|falo|chamo)|t[áa]\s+caro|muito\s+caro|sem\s+dinheiro|apertad[oa]|falar\s+com\s+(meu\s+)?(marido|esposo|esposa|s[óo]cio)|fiz\s+(minha\s+)?(cera|depila[çc][ãa]o\s+a\s+cera)|outra\s+cl[íi]nica|concorrente)/i;
+
+  // 0. Se a ÚLTIMA mensagem explícita do cliente já é fechamento (ex: mudou de ideia após pensar), respeita o fechamento!
+  if (
+    lastMessageSender === "contact" &&
+    recentClosingRegex.test(lastClientText) &&
+    !recentObjectionRegex.test(lastClientText)
+  ) {
+    return {
+      id: "closing_signal",
+      label: INTENT_LABELS.closing_signal,
+      reason: `Cliente deu sinal claro de fechamento/agendamento na última mensagem ("${lastClientText.slice(0, 80)}").`,
+      isObjection: false,
+      isFastTrack: true,
+      hoursSinceLastMessage,
+    };
+  }
+
+  // 1. Objeção / hesitação recente (últimas 2 msgs do cliente) tem prioridade sobre sinais antigos de compra!
+  if (recentObjectionRegex.test(lastTwoClientText)) {
+    return {
+      id: "objection",
+      label: INTENT_LABELS.objection,
+      reason: `Cliente demonstrou objeção/hesitação recente ("${lastClientText.slice(0, 80)}"). Contornar com empatia (Método AIP / Teste de Disparo) sem repetir preço seco.`,
+      isObjection: true,
+      isFastTrack: false,
+      hoursSinceLastMessage,
+    };
+  }
+
+  // 2. Se o último remetente foi a equipe e já passou muito tempo (> 4h), é retomada de silêncio
+  if (lastMessageSender === "agent" && hoursSinceLastMessage >= 4) {
+    return {
+      id: "silence_followup",
+      label: INTENT_LABELS.silence_followup,
+      reason: `Última mensagem foi da equipe há ${Math.round(hoursSinceLastMessage)}h. Fazer retomada leve e contextualizada.`,
+      isObjection: false,
+      isFastTrack: false,
+      hoursSinceLastMessage,
+    };
+  }
+
+  // 3. Sinal claro de compra / fechamento / agendamento nas mensagens RECENTES
+  if (recentClosingRegex.test(recentText)) {
+    return {
+      id: "closing_signal",
+      label: INTENT_LABELS.closing_signal,
+      reason: `Cliente deu sinal claro de fechamento/agendamento ("${lastClientText.slice(0, 80)}").`,
+      isObjection: false,
+      isFastTrack: true,
+      hoursSinceLastMessage,
+    };
+  }
+
+  // 4. Início sem nome real do cliente
+  if (!hasRealClientName && agentMsgCount <= 1) {
+    return {
+      id: "opening_need_name",
+      label: INTENT_LABELS.opening_need_name,
+      reason: "Nome real do cliente ainda não foi informado. Acolher e perguntar o nome primeiro.",
+      isObjection: false,
+      isFastTrack: false,
+      hoursSinceLastMessage,
+    };
+  }
+
+  // 5. Pergunta de preço / parcelamento / formas de pagamento
+  if (
+    /(valor|pre[çc]o|quanto\s+(custa|fica|[ée])|pix|parcel|boleto|cart[ãa]o|recorrente|juros|desconto|promo[çc][ãa]o|oferta)/i.test(
+      recentText,
+    )
+  ) {
+    return {
+      id: "price_or_proposal",
+      label: INTENT_LABELS.price_or_proposal,
+      reason: "Cliente perguntou sobre valores, condições ou formas de pagamento.",
+      isObjection: false,
+      isFastTrack: false,
+      hoursSinceLastMessage,
+    };
+  }
+
+  // 6. Dúvida técnica / clínica / localização
+  if (
+    /(d[óo]i|dor|quantas\s+sess[õo]es|como\s+funciona|intervalo|onde\s+fica|endere[çc]o|mancha|pele|pelo|foliculite|contraindica|gr[áa]vida|sol|l[âa]mina|cera|cancelamento)/i.test(
+      recentText,
+    )
+  ) {
+    return {
+      id: "technical_question",
+      label: INTENT_LABELS.technical_question,
+      reason: "Cliente trouxe dúvida técnica, clínica ou prática sobre o tratamento.",
+      isObjection: false,
+      isFastTrack: false,
+      hoursSinceLastMessage,
+    };
+  }
+
+  return {
+    id: "discovery",
+    label: INTENT_LABELS.discovery,
+    reason: "Conduzir descoberta puxando o próximo item pendente do checklist com 1 pergunta leve.",
+    isObjection: false,
+    isFastTrack: false,
+    hoursSinceLastMessage,
+  };
+}
+
+/**
+ * Monta o Checklist Factual de Descoberta (o que já sabemos vs. o que falta perguntar).
+ */
+export function buildDiscoveryChecklist(params: {
+  hasRealClientName: boolean;
+  clientName?: string | null;
+  source?: string | null;
+  unitName?: string | null;
+  hasMultipleUnits?: boolean;
+  allMessagesText: string;
+  agentMessagesText: string;
+  prevMemory?: {
+    procedures_interested?: string[];
+    client_pain_points?: string[];
+    budget_or_price_mentioned?: string | null;
+    preferred_days_or_unit?: string | null;
+  } | null;
+}): DiscoveryChecklistItem[] {
+  const {
+    hasRealClientName,
+    clientName,
+    source,
+    unitName,
+    hasMultipleUnits = false,
+    allMessagesText,
+    agentMessagesText,
+    prevMemory,
+  } = params;
+
+  const hasArea =
+    (prevMemory?.procedures_interested?.length || 0) > 0 ||
+    /(virilha|perianal|axila|perna|bu[çc]o|rosto|barba|costas|peito|gl[úu]teo|clareamento|tatuagem|corpo\s+todo|bra[çc]o)/i.test(
+      allMessagesText,
+    );
+
+  const hasPain =
+    (prevMemory?.client_pain_points?.length || 0) > 0 ||
+    /(foliculite|encravad|mancha|pelo\s+grosso|pelos\s+grossos|alergia|coceira|irrit|cera|l[âa]mina|gilete|tempo|praticidade|escurec)/i.test(
+      allMessagesText,
+    );
+
+  const hasExperience =
+    /(j[áa]\s+fiz|nunca\s+fiz|primeira\s+vez|1[ªa]\s+vez|j[áa]\s+fa[çc]o|fiz\s+\d+\s+sess)/i.test(
+      allMessagesText,
+    );
+
+  const hasProposalPresented =
+    Boolean(prevMemory?.budget_or_price_mentioned) ||
+    /(r\$\s*\d|12x|10x|8x|5x|boleto|recorrente|pix|parcela)/i.test(agentMessagesText);
+
+  const items: DiscoveryChecklistItem[] = [
+    {
+      id: "nome",
+      label: "Nome real do cliente",
+      done: hasRealClientName,
+      value: hasRealClientName ? clientName || null : null,
+      required: true,
+    },
+    {
+      id: "origem",
+      label: "De onde nos achou (origem)",
+      done: Boolean(source),
+      value: source || null,
+      required: true,
+    },
+  ];
+
+  if (hasMultipleUnits || unitName) {
+    items.push({
+      id: "unidade",
+      label: "Cidade / Unidade",
+      done: Boolean(unitName),
+      value: unitName || null,
+      required: true,
+    });
+  }
+
+  items.push(
+    {
+      id: "area",
+      label: "Área / Procedimento de interesse",
+      done: hasArea,
+      value: prevMemory?.procedures_interested?.[0] || null,
+      required: true,
+    },
+    {
+      id: "dor",
+      label: "Dor ou motivação principal",
+      done: hasPain,
+      value: prevMemory?.client_pain_points?.[0] || null,
+      required: true,
+    },
+    {
+      id: "experiencia",
+      label: "Experiência prévia (1ª vez ou já fez)",
+      done: hasExperience,
+      required: false,
+    },
+    {
+      id: "proposta",
+      label: "Proposta / Condições apresentadas",
+      done: hasProposalPresented,
+      value: prevMemory?.budget_or_price_mentioned || null,
+      required: false,
+    },
+  );
+
+  return items;
+}
+
+export interface IntentAndChecklistPromptResult {
+  promptSection: string;
+  shouldInjectCatalog: boolean;
+  shouldInjectStrategy: boolean;
+  shouldInjectPlaybook: boolean;
+  suggestedStepId: string;
+}
+
+/**
+ * Compila o Guia Dinâmico por Intenção + Checklist de Descoberta.
+ * Substitui a rigidez de etapas lineares: a IA vê o que já sabemos (Checklist)
+ * e recebe o módulo tático exato para a INTENÇÃO ATUAL do cliente.
+ */
+export function buildIntentAndChecklistPrompt(params: {
+  mode: "autonomous_agent" | "live_coach";
+  checklist: DiscoveryChecklistItem[];
+  detectedIntent: DetectedConversationIntent;
+  companyModules: SalesFunnelStepConfig[];
+  requiredQuickMessages?: RequiredQuickMessageStatus[];
+  sellerName?: string;
+  clientNameStatus?: "missing" | "unverified_profile" | "confirmed";
+  clientProfileName?: string;
+}): IntentAndChecklistPromptResult {
+  const {
+    mode,
+    checklist,
+    detectedIntent,
+    companyModules,
+    requiredQuickMessages = [],
+    sellerName = "Vendedora",
+    clientNameStatus,
+    clientProfileName,
+  } = params;
+
+  const findModule = (regex: RegExp, fallbackIdx: number) =>
+    companyModules.find((s) => regex.test(`${s.title} ${s.description}`)) ||
+    companyModules[Math.min(fallbackIdx, Math.max(0, companyModules.length - 1))];
+
+  const openingMod = findModule(/acolh|abert|conex/i, 0);
+  const discoveryMod = findModule(/diagn|descobert|qualific/i, 1);
+  const clinicalMod = findModule(/solu[çc]|valor|diferenc|cl[íi]nic/i, 2);
+  const proposalMod = findModule(/propost|ancor|pre[çc]o|ofert/i, 3);
+  const objectionMod = findModule(/obje[çc]|teste\s+de\s+disparo|contorn/i, Math.min(4, companyModules.length - 1));
+  const closingMod = findModule(/fechament|pr[ée]-sess|pagament|agenda/i, companyModules.length - 1);
+
+  const proposalAlreadySent = checklist.find((c) => c.id === "proposta")?.done ?? false;
+
+  let activeModule: SalesFunnelStepConfig | undefined = discoveryMod;
+  let intentDirective = "";
+
+  switch (detectedIntent.id) {
+    case "opening_need_name":
+      activeModule = openingMod;
+      intentDirective =
+        "Acolha o cliente com simpatia e PERGUNTE OBRIGATORIAMENTE o nome real dele como prioridade #1 antes de qualquer pergunta técnica ou preço.";
+      break;
+    case "discovery":
+      activeModule = discoveryMod;
+      intentDirective =
+        "Puxe o próximo item PENDENTE do Checklist de Descoberta com UMA pergunta curta e natural. Valide o que o cliente acabou de dizer antes de perguntar.";
+      break;
+    case "technical_question":
+      activeModule = clinicalMod;
+      intentDirective =
+        "Responda a dúvida técnica/clínica de forma curta e acolhedora usando o Playbook oficial, conectando o benefício à dor do cliente (se já conhecida), e termine com 1 pergunta leve de condução.";
+      break;
+    case "price_or_proposal":
+      activeModule = proposalMod;
+      intentDirective = proposalAlreadySent
+        ? "A proposta/preço JÁ foi apresentada antes nesta conversa — NÃO repita o mesmo preço seco! Esclareça apenas a dúvida específica de pagamento/parcela que o cliente perguntou e conduza o próximo passo."
+        : "Ancore primeiro o benefício/resultado e apresente a condição oficial do Catálogo com clareza (sem textão), terminando com pergunta de condução.";
+      break;
+    case "objection":
+      activeModule = objectionMod;
+      intentDirective =
+        "ATENÇÃO — CLIENTE EM OBJEÇÃO/HESITAÇÃO (ex: 'vou pensar', 'mês que vem', 'fiz cera', 'tá caro')! PROIBIDO repetir o preço que já foi dito ou empurrar agendamento seco ('manhã ou tarde?'). Aplique o Método AIP: (1) Acolha sem pressionar, (2) Isole com leveza o que ficou em dúvida ou pesou na decisão, (3) Pivote para valor, segurança (avaliação gratuita / teste de disparo) ou condição facilitada.";
+      break;
+    case "closing_signal":
+      activeModule = closingMod;
+      intentDirective =
+        "Cliente demonstrou intenção clara de fechar/agendar! Não volte para explicações longas — conduza para o fechamento seguindo rigorosamente a ordem das Mensagens Rápidas Obrigatórias (se houver) ou fechamento alternativo A/B.";
+      break;
+    case "silence_followup":
+      activeModule = proposalAlreadySent ? objectionMod : discoveryMod;
+      intentDirective =
+        "Retomada após silêncio prolongado! Cumprimente de acordo com o horário atual de Brasília, faça uma retomada leve e empática (sem parecer robô nem cobrar resposta) e abra espaço com 1 pergunta simples.";
+      break;
+  }
+
+  const doneItems = checklist.filter((c) => c.done);
+  const pendingItems = checklist.filter((c) => !c.done);
+  const nextPending = pendingItems[0];
+
+  const checklistLines = checklist.map((item) => {
+    const val = item.value ? ` → "${item.value}"` : "";
+    const req = item.required ? " [OBRIGATÓRIO]" : "";
+    return `  - [${item.done ? "✅ JÁ SABEMOS" : "⬜ FALTA SABER"}] ${item.label}${val}${req}`;
+  });
+
+  const silenceNote =
+    detectedIntent.hoursSinceLastMessage >= 4
+      ? `⏱️ TEMPO DE SILÊNCIO: já se passaram ~${Math.round(detectedIntent.hoursSinceLastMessage)} horas desde a última mensagem (adapte o tom para retomada natural no horário atual, sem continuar como se tivesse sido há 1 minuto).`
+      : "";
+
+  const nameGateBlock =
+    mode === "autonomous_agent" && clientNameStatus === "missing"
+      ? `🚨 PRIORIDADE MÁXIMA #1 — NOME AUSENTE: O nome real do cliente ainda NÃO foi coletado. Antes de qualquer pergunta de diagnóstico (laser/cera/dor), acolha brevemente e pergunte o nome ("Como posso te chamar?"). Assim que responder, chame 'atualizar_nome_cliente'.`
+      : mode === "autonomous_agent" &&
+          clientNameStatus === "unverified_profile" &&
+          clientProfileName
+        ? `🔎 VALIDAÇÃO DE NOME (#1): O perfil mostra "${clientProfileName}". Se NÃO for claramente um nome próprio humano (ex: apelido, objeto, frase como "Massinha de modelar", loja), NUNCA chame por ele — pergunte o nome real primeiro e salve via 'atualizar_nome_cliente'.`
+        : "";
+
+  const blocks: string[] = [
+    `<guia_intencao_e_checklist>`,
+    `=== 1. INTENÇÃO ATUAL DO CLIENTE (FOCO AGORA) ===`,
+    `INTENÇÃO DETECTADA: ${detectedIntent.label} (id: ${detectedIntent.id})`,
+    `MOTIVO: ${detectedIntent.reason}`,
+    silenceNote,
+    nameGateBlock,
+    `ESTRATÉGIA PARA ESTA INTENÇÃO:\n${intentDirective}`,
+    activeModule?.stage_prompt || activeModule?.description
+      ? `DIRETRIZ OFICIAL DA EMPRESA PARA ESTE MOMENTO (${activeModule.title}):\n${activeModule.stage_prompt || activeModule.description}`
+      : "",
+    ``,
+    `=== 2. CHECKLIST DE DESCOBERTA (${doneItems.length}/${checklist.length} coletados) ===`,
+    checklistLines.join("\n"),
+    nextPending
+      ? `→ PRÓXIMA INFORMAÇÃO FALTANTE NO CHECKLIST: ${nextPending.label}.`
+      : `→ Todas as informações principais já foram coletadas!`,
+    `REGRA DE OURO ANTI-REPETIÇÃO:`,
+    `- NUNCA pergunte novamente algo que já está marcado como [✅ JÁ SABEMOS].`,
+    `- Se [Proposta / Condições apresentadas] já está [✅ JÁ SABEMOS], NÃO repita o valor/oferta como se fosse novidade — foque na objeção ou dúvida real da última mensagem!`,
+  ].filter(Boolean);
+
+  if (requiredQuickMessages.length > 0) {
+    const qmLines = requiredQuickMessages.map((qm, idx) => {
+      const statusLabel = qm.sent
+        ? qm.clientRepliedAfter
+          ? "✅ ENVIADA E RESPONDIDA"
+          : "⏳ ENVIADA (aguardando resposta do cliente)"
+        : "⬜ PENDENTE (OBRIGATÓRIO ENVIAR)";
+      return `  ${idx + 1}. [${statusLabel}] ${qm.shortcut} (${qm.name})`;
+    });
+    const nextPendingQm = requiredQuickMessages.find((qm) => !qm.sent);
+    const waitingReplyQm = requiredQuickMessages.find((qm) => qm.sent && !qm.clientRepliedAfter);
+    blocks.push(
+      ``,
+      `MENSAGENS RÁPIDAS OBRIGATÓRIAS NO FECHAMENTO (SIGA NA ORDEM EXATA):`,
+      qmLines.join("\n"),
+      nextPendingQm
+        ? `→ PRÓXIMA MENSAGEM RÁPIDA OBRIGATÓRIA: ${nextPendingQm.shortcut} (${nextPendingQm.name}).${
+            waitingReplyQm
+              ? ` Aguarde o cliente responder "${waitingReplyQm.shortcut}" antes de enviar a próxima.`
+              : ` Só sugira quando o cliente aceitar fechar, preenchendo "suggested_quick_message_shortcut": "${nextPendingQm.shortcut}".`
+          }`
+        : `→ Todas as mensagens rápidas obrigatórias já foram enviadas.`,
+    );
+  }
+
+  if (mode === "live_coach") {
+    blocks.push(
+      ``,
+      `REGRAS DO COPILOTO PARA ${sellerName.toUpperCase()}:`,
+      `- A mensagem sugerida ("suggested_speech") DEVE responder diretamente à ÚLTIMA mensagem do cliente e à INTENÇÃO ATUAL (${detectedIntent.label}), respeitando o tempo de silêncio e sem repetir informações já enviadas.`,
+      `- Preencha "detected_intent" com o id, label curto e resumo real da intenção atual.`,
+    );
+  }
+
+  blocks.push(`</guia_intencao_e_checklist>`);
+
+  const shouldInjectCatalog =
+    detectedIntent.id === "price_or_proposal" ||
+    detectedIntent.id === "closing_signal" ||
+    detectedIntent.id === "objection" ||
+    proposalAlreadySent;
+  const shouldInjectStrategy = shouldInjectCatalog;
+  const shouldInjectPlaybook = detectedIntent.id !== "opening_need_name";
+
+  return {
+    promptSection: blocks.join("\n"),
+    shouldInjectCatalog,
+    shouldInjectStrategy,
+    shouldInjectPlaybook,
+    suggestedStepId: activeModule?.id || companyModules[0]?.id || "step_1",
+  };
+}

@@ -480,56 +480,94 @@ export function LiveSalesCoachPanel({
             awaitingFirstReply={coachData.awaiting_first_reply}
           />
 
-          {/* Trilha Horizontal Lúdica (1 -> ... -> 🏆) */}
-          {steps.length > 0 && (
-            <div className="flex-1 min-w-0">
-              <div className="relative flex items-center justify-between px-1">
-                <div className="pointer-events-none absolute left-3 right-3 top-1/2 -translate-y-1/2 h-1.5 bg-muted rounded-full overflow-hidden z-0">
-                  <div
-                    className="h-full bg-emerald-500 transition-all duration-500 rounded-full"
-                    style={{
-                      width:
-                        steps.length > 1
-                          ? `${Math.min(100, Math.max(0, (activeStepIdx / (steps.length - 1)) * 100))}%`
-                          : "0%",
-                    }}
-                  />
-                </div>
-
-                {steps.map((step, idx) => {
-                  const isCompleted = step.status === "completed";
-                  const isCurrent = idx === activeStepIdx;
-                  const isLast = idx === steps.length - 1;
-                  const isSelected = idx === displayedStepIdx;
-
-                  return (
-                    <button
-                      key={step.id || idx}
-                      type="button"
-                      onClick={() => setInspectedStepIdx(idx === activeStepIdx ? null : idx)}
-                      title={`${idx + 1}. ${step.title}`}
-                      className={cn(
-                        "relative z-10 h-6 w-6 shrink-0 rounded-full flex items-center justify-center text-[10px] font-bold transition-all cursor-pointer",
-                        isCompleted
-                          ? "bg-emerald-500 text-white shadow-xs"
-                          : isCurrent
-                            ? "bg-amber-500 text-amber-950 ring-4 ring-amber-500/25 scale-110 shadow-sm"
-                            : "bg-card border-2 border-border text-muted-foreground hover:border-primary/50",
-                        isSelected && !isCurrent && "ring-2 ring-primary/50",
-                      )}
-                    >
-                      {isCompleted ? (
-                        <Check className="h-3.5 w-3.5 stroke-[3]" />
-                      ) : isLast ? (
-                        <Trophy className="h-3 w-3" />
-                      ) : (
-                        idx + 1
-                      )}
-                    </button>
-                  );
-                })}
+          {/* Intenção Atual ou Trilha Horizontal (fallback para análises antigas) */}
+          {coachData.detected_intent ? (
+            <div className="flex-1 min-w-0 flex flex-col gap-0.5">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span
+                  className={cn(
+                    "inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full truncate max-w-full",
+                    coachData.detected_intent.id === "objection"
+                      ? "bg-rose-500/15 text-rose-600 dark:text-rose-400"
+                      : coachData.detected_intent.id === "closing_signal"
+                        ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                        : coachData.detected_intent.id === "opening_need_name"
+                          ? "bg-indigo-500/15 text-indigo-600 dark:text-indigo-400"
+                          : coachData.detected_intent.id === "price_or_proposal"
+                            ? "bg-amber-500/15 text-amber-700 dark:text-amber-400"
+                            : "bg-sky-500/15 text-sky-700 dark:text-sky-400",
+                  )}
+                >
+                  <Compass className="h-3 w-3 shrink-0" />
+                  <span className="truncate">{coachData.detected_intent.label}</span>
+                </span>
+                {coachData.fast_track_active && coachData.detected_intent.id !== "objection" && (
+                  <span
+                    title="Cliente pronto para fechar: condução direta!"
+                    className="inline-flex items-center gap-0.5 text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 shrink-0"
+                  >
+                    <Zap className="h-2.5 w-2.5" />
+                    Rápido
+                  </span>
+                )}
               </div>
+              {coachData.detected_intent.summary && (
+                <span className="text-[10px] text-muted-foreground truncate px-0.5">
+                  {coachData.detected_intent.summary}
+                </span>
+              )}
             </div>
+          ) : (
+            steps.length > 0 && (
+              <div className="flex-1 min-w-0">
+                <div className="relative flex items-center justify-between px-1">
+                  <div className="pointer-events-none absolute left-3 right-3 top-1/2 -translate-y-1/2 h-1.5 bg-muted rounded-full overflow-hidden z-0">
+                    <div
+                      className="h-full bg-emerald-500 transition-all duration-500 rounded-full"
+                      style={{
+                        width:
+                          steps.length > 1
+                            ? `${Math.min(100, Math.max(0, (activeStepIdx / (steps.length - 1)) * 100))}%`
+                            : "0%",
+                      }}
+                    />
+                  </div>
+
+                  {steps.map((step, idx) => {
+                    const isCompleted = step.status === "completed";
+                    const isCurrent = idx === activeStepIdx;
+                    const isLast = idx === steps.length - 1;
+                    const isSelected = idx === displayedStepIdx;
+
+                    return (
+                      <button
+                        key={step.id || idx}
+                        type="button"
+                        onClick={() => setInspectedStepIdx(idx === activeStepIdx ? null : idx)}
+                        title={`${idx + 1}. ${step.title}`}
+                        className={cn(
+                          "relative z-10 h-6 w-6 shrink-0 rounded-full flex items-center justify-center text-[10px] font-bold transition-all cursor-pointer",
+                          isCompleted
+                            ? "bg-emerald-500 text-white shadow-xs"
+                            : isCurrent
+                              ? "bg-amber-500 text-amber-950 ring-4 ring-amber-500/25 scale-110 shadow-sm"
+                              : "bg-card border-2 border-border text-muted-foreground hover:border-primary/50",
+                          isSelected && !isCurrent && "ring-2 ring-primary/50",
+                        )}
+                      >
+                        {isCompleted ? (
+                          <Check className="h-3.5 w-3.5 stroke-[3]" />
+                        ) : isLast ? (
+                          <Trophy className="h-3 w-3" />
+                        ) : (
+                          idx + 1
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )
           )}
 
           <Button
@@ -544,36 +582,74 @@ export function LiveSalesCoachPanel({
           </Button>
         </div>
 
-        {/* Linha limpa da etapa atual (só mostra descrição se estiver inspecionando outra bolinha) */}
-        {displayedStep && (
-          <div className="flex items-center justify-between gap-2 px-1 min-w-0">
-            <div className="flex items-center gap-1.5 min-w-0 flex-1">
-              <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400 shrink-0">
-                Etapa {displayedStepIdx + 1}/{steps.length}
-              </span>
-              <span className="text-[11px] font-semibold text-foreground truncate min-w-0">
-                · {displayedStep.title}
-              </span>
-              {coachData.fast_track_active && displayedStepIdx === activeStepIdx && (
+        {/* Checklist de Descoberta (o que já sabemos vs. o que falta perguntar) */}
+        {coachData.discovery_checklist && coachData.discovery_checklist.length > 0 ? (
+          <div className="flex flex-wrap items-center gap-1 px-0.5">
+            {coachData.discovery_checklist.map((item) => {
+              const shortLabels: Record<string, string> = {
+                nome: "Nome",
+                origem: "Origem",
+                unidade: "Unidade",
+                area: "Área",
+                dor: "Dor",
+                experiencia: "Experiência",
+                proposta: "Proposta",
+              };
+              const shortLabel = shortLabels[item.id] || item.label;
+              return (
                 <span
-                  title="Cliente pronto para fechar: condução direta!"
-                  className="inline-flex items-center gap-0.5 text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 shrink-0"
+                  key={item.id}
+                  title={item.value ? `${item.label}: ${item.value}` : item.label}
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium border",
+                    item.done
+                      ? "bg-emerald-500/10 border-emerald-500/25 text-emerald-700 dark:text-emerald-400"
+                      : item.required
+                        ? "bg-amber-500/10 border-amber-500/25 text-amber-700 dark:text-amber-400"
+                        : "bg-muted/50 border-border text-muted-foreground",
+                  )}
                 >
-                  <Zap className="h-2.5 w-2.5" />
-                  Rápido
+                  {item.done ? (
+                    <Check className="h-2.5 w-2.5 stroke-[3] shrink-0" />
+                  ) : (
+                    <Circle className="h-2 w-2 shrink-0" />
+                  )}
+                  <span>{shortLabel}</span>
                 </span>
+              );
+            })}
+          </div>
+        ) : (
+          displayedStep && (
+            <div className="flex items-center justify-between gap-2 px-1 min-w-0">
+              <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400 shrink-0">
+                  Etapa {displayedStepIdx + 1}/{steps.length}
+                </span>
+                <span className="text-[11px] font-semibold text-foreground truncate min-w-0">
+                  · {displayedStep.title}
+                </span>
+                {coachData.fast_track_active && displayedStepIdx === activeStepIdx && (
+                  <span
+                    title="Cliente pronto para fechar: condução direta!"
+                    className="inline-flex items-center gap-0.5 text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 shrink-0"
+                  >
+                    <Zap className="h-2.5 w-2.5" />
+                    Rápido
+                  </span>
+                )}
+              </div>
+              {inspectedStepIdx !== null && (
+                <button
+                  type="button"
+                  onClick={() => setInspectedStepIdx(null)}
+                  className="text-[10px] text-amber-600 dark:text-amber-400 hover:underline shrink-0 cursor-pointer font-medium"
+                >
+                  Voltar
+                </button>
               )}
             </div>
-            {inspectedStepIdx !== null && (
-              <button
-                type="button"
-                onClick={() => setInspectedStepIdx(null)}
-                className="text-[10px] text-amber-600 dark:text-amber-400 hover:underline shrink-0 cursor-pointer font-medium"
-              >
-                Voltar
-              </button>
-            )}
-          </div>
+          )
         )}
 
         {inspectedStepIdx !== null && displayedStep?.description && (

@@ -11,8 +11,10 @@ import {
   resolveKnowledgeScopes,
 } from "./ai-context-builder";
 import {
+  buildDiscoveryChecklist,
   buildDynamicStagePrompt,
-  detectFastTrackBuyingIntent,
+  buildIntentAndChecklistPrompt,
+  detectConversationIntent,
   formatSalesStrategyCompact,
   normalizeSalesFunnelSteps,
   resolveCurrentSalesState,
@@ -1113,27 +1115,47 @@ export async function generateAndSendAiResponse(conversationId: string, companyI
       salesFunnelSteps = normalizeSalesFunnelSteps((aiSettings as any)?.sales_coach_funnel_steps);
       currentSalesState = resolveCurrentSalesState((conv as any).sales_state, salesFunnelSteps);
 
-      const lastContactMsg = [...(messages || [])]
-        .reverse()
-        .find((m) => m.sender_type === "contact");
-      const lastContactMsgText = lastContactMsg
-        ? lastContactMsg.content || lastContactMsg.transcription || ""
-        : "";
-      const fastTrackDetected = detectFastTrackBuyingIntent(lastContactMsgText);
+      const clientMsgsForIntent = (messages || [])
+        .filter((m) => m.sender_type === "contact")
+        .map((m) => (m.media_type === "text" ? m.content || "" : m.transcription || ""))
+        .filter((t) => t.trim().length > 0);
+      const agentMsgsForIntent = (messages || [])
+        .filter((m) => m.sender_type === "agent" && !m.is_internal)
+        .map((m) => (m.media_type === "text" ? m.content || "" : m.transcription || ""))
+        .filter((t) => t.trim().length > 0);
+      const lastAnyMsg = (messages || [])[messages.length - 1];
 
-      const dynamicStage = buildDynamicStagePrompt({
+      const detectedIntent = detectConversationIntent({
+        recentClientMessages: clientMsgsForIntent.slice(-3),
+        lastMessageAt: lastAnyMsg?.created_at || (conv as any).last_message_at,
+        lastMessageSender: lastAnyMsg?.sender_type,
+        hasRealClientName: Boolean(rawClientName),
+        agentMsgCount: agentMsgsForIntent.length,
+      });
+
+      const discoveryChecklist = buildDiscoveryChecklist({
+        hasRealClientName: Boolean(rawClientName),
+        clientName: rawClientName || null,
+        source: (conv.contacts as any)?.source || null,
+        unitName: hasSpecificUnit ? unitName : null,
+        hasMultipleUnits: (allCompanyUnits?.length || 0) > 1,
+        allMessagesText: `${clientMsgsForIntent.join(" ")} ${agentMsgsForIntent.join(" ")}`,
+        agentMessagesText: agentMsgsForIntent.join(" "),
+      });
+
+      const intentGuide = buildIntentAndChecklistPrompt({
         mode: "autonomous_agent",
-        steps: salesFunnelSteps,
-        state: currentSalesState,
-        fastTrackDetected,
+        checklist: discoveryChecklist,
+        detectedIntent,
+        companyModules: salesFunnelSteps,
         clientNameStatus: rawClientName ? "unverified_profile" : "missing",
         clientProfileName: rawClientName || undefined,
       });
 
-      dynamicStageSection = dynamicStage.promptSection;
+      dynamicStageSection = intentGuide.promptSection;
 
       const rawSalesStrategy = (company.custom_variables as any)?.sales_strategy || null;
-      if (dynamicStage.shouldInjectStrategy && rawSalesStrategy) {
+      if (intentGuide.shouldInjectStrategy && rawSalesStrategy) {
         const formattedStrategy = formatSalesStrategyCompact(rawSalesStrategy);
         if (formattedStrategy) {
           salesStrategySection = `<estrategia_comercial>\n${formattedStrategy}\n</estrategia_comercial>`;
@@ -1155,7 +1177,7 @@ export async function generateAndSendAiResponse(conversationId: string, companyI
 
     // Diretrizes Concisas de Ferramentas Nativas e Comunicação Humana
     systemPromptParts.push(`=== DIRETRIZES DE FERRAMENTAS E COMUNICAÇÃO ===
-1. FERRAMENTAS NATIVAS: Você dispõe de ferramentas nativas (tools) para executar ações e consultar dados sob demanda. Chame SEMPRE a ferramenta correspondente nativamente quando o contexto exigir.
+1. FERRAMENTAS NATIVAS: Você dispõe de ferramentas nativas (tools) para executar ações e consultar dados sob demanda. Chame SEMPRE a ferramenta correspondente nativamente quando o contexto exigir. NUNCA diga que vai transferir sem acionar a ferramenta 'transferir_atendimento' ou 'delegar_para_outro_agente_ia', e NUNCA escreva nota interna para a equipe no chat do cliente (escreva sempre diretamente para o cliente).
 2. SIGILO TÉCNICO RIGOROSO: É TERMINANTEMENTE PROIBIDO escrever tags textuais como '[CRIAR_OPORTUNIDADE]', '[ATUALIZAR_OPORTUNIDADE]', '[TRANSFERIR]', '[TRANSFERIR_AGENTE]', '[ENCERRAR]', '[CRIAR_TAREFA]', '[AGENDAR_MENSAGEM]' ou comandos entre colchetes no texto ao cliente. O cliente é uma pessoa real conversando via ${currentChannel} e deve receber exclusivamente mensagens naturais e acolhedoras.
 3. EXTENSÃO E ESTILO NO CANAL (${currentChannel.toUpperCase()}):
 - Mensagens super CURTAS e diretas: no máximo 1 a 2 linhas (1 a 2 frases curtas) na imensa maioria das interações.
@@ -2270,7 +2292,36 @@ export async function generateAndSendAiResponse(conversationId: string, companyI
                 `[ai-generator] Tool buscar_servicos_combos sem match para "${searchTerm || inputAreas.join(", ")}" (evitou preço de serviço errado) para conv ${conv.id}`,
               );
             } else {
-              const pool = matched.length > 0 ? matched : pkgs.slice(0, 5);
+              const singleRequestedArea =
+                inputAreas.length === 1 ? inputAreas[0] : searchTerm || null;
+
+              const rawPool = matched.length > 0 ? matched : pkgs.slice(0, 5);
+              // Se o cliente pediu 1 área específica, prioriza o pacote avulso exato ('single_area') no topo da lista
+              const pool = singleRequestedArea
+                ? [...rawPool].sort((a, b) => {
+                    const aSingle =
+                      a.type === "single_area" || (Array.isArray(a.areas) && a.areas.length === 1)
+                        ? 0
+                        : 1;
+                    const bSingle =
+                      b.type === "single_area" || (Array.isArray(b.areas) && b.areas.length === 1)
+                        ? 0
+                        : 1;
+                    return aSingle - bSingle;
+                  })
+                : rawPool;
+
+              const hasExactSingleAreaPackage =
+                Boolean(singleRequestedArea) &&
+                pool.some(
+                  (p) =>
+                    p.type === "single_area" || (Array.isArray(p.areas) && p.areas.length === 1),
+                );
+              const onlyCombosForSingleArea =
+                Boolean(singleRequestedArea) &&
+                !hasExactSingleAreaPackage &&
+                pool.every((p) => Array.isArray(p.areas) && p.areas.length > 1);
+
               const formattedPackages = pool.map((p) => {
                 const parcText =
                   p.installment_text ||
@@ -2314,8 +2365,11 @@ export async function generateAndSendAiResponse(conversationId: string, companyI
               toolExecutionResults[call.id] = {
                 encontrado: true,
                 total_encontrados: pool.length,
-                regra_critica_preco:
-                  "ATENÇÃO: O valor em 'parcelamento' (ex: 12x de R$ 84,90) é o valor de CADA PARCELA MENSAL, NUNCA o valor total à vista no Pix! Se 'a_vista' não estiver cadastrado separadamente, informe 'valor_total_pacote' para pagamento à vista/Pix e use esse valor numérico ao chamar criar_oportunidade.",
+                pacote_avulso_encontrado: hasExactSingleAreaPackage,
+                apenas_combos_multi_areas: onlyCombosForSingleArea,
+                regra_critica_preco: onlyCombosForSingleArea
+                  ? `ATENÇÃO CRÍTICA: NÃO existe pacote avulso cadastrado somente para "${singleRequestedArea}"! Os pacotes abaixo são COMBOS com MÚLTIPLAS ÁREAS. É TERMINANTEMENTE PROIBIDO dizer que o valor do combo é apenas para "${singleRequestedArea}"! Informe com clareza que o valor individual de "${singleRequestedArea}" é passado na avaliação/consultora e, ao apresentar qualquer combo, liste TODAS as áreas incluídas.`
+                  : "ATENÇÃO: (1) O valor em 'parcelamento' (ex: 12x de R$ 84,90) é o valor de CADA PARCELA MENSAL, NUNCA o valor total à vista no Pix! (2) Ao informar o preço de qualquer combo, cite SEMPRE todas as áreas incluídas nele — NUNCA atribua o valor de um combo a apenas 1 área. (3) Se houver pacote avulso ('single_area') para a área que o cliente pediu, informe o valor avulso com transparência antes de sugerir combos maiores.",
                 pacotes: formattedPackages,
               };
 
@@ -3429,7 +3483,25 @@ export async function generateAndSendAiResponse(conversationId: string, companyI
         })),
       ];
 
+      const turn2ToolNames = new Set([
+        "transferir_atendimento",
+        "delegar_para_outro_agente_ia",
+        "encerrar_atendimento",
+      ]);
+      const turn2Tools = tools.filter((t) => turn2ToolNames.has(t?.function?.name));
+
       try {
+        const turn2Body: any = {
+          model: requestBody.model,
+          messages: followUpMessages,
+          temperature: 0.7,
+          max_tokens: agent.max_tokens || 4096,
+        };
+        if (turn2Tools.length > 0) {
+          turn2Body.tools = turn2Tools;
+          turn2Body.tool_choice = "auto";
+        }
+
         const followUpRes = await fetch(baseUrl, {
           method: "POST",
           headers: {
@@ -3440,17 +3512,55 @@ export async function generateAndSendAiResponse(conversationId: string, companyI
               "X-Title": "Atendi CRM",
             }),
           },
-          body: JSON.stringify({
-            model: requestBody.model,
-            messages: followUpMessages,
-            temperature: 0.7,
-            max_tokens: agent.max_tokens || 4096,
-          }),
+          body: JSON.stringify(turn2Body),
         });
 
         if (followUpRes.ok) {
           const followUpJson = await followUpRes.json();
-          const followUpRaw = followUpJson.choices?.[0]?.message?.content || "";
+          const followUpMsg = followUpJson.choices?.[0]?.message;
+          const followUpRaw = followUpMsg?.content || "";
+          const turn2ToolCalls: any[] = followUpMsg?.tool_calls || [];
+
+          for (const tc of turn2ToolCalls) {
+            const fnName = tc.function?.name;
+            let args: any = {};
+            try {
+              args =
+                typeof tc.function?.arguments === "string"
+                  ? JSON.parse(tc.function.arguments)
+                  : tc.function?.arguments || {};
+            } catch {
+              args = {};
+            }
+
+            if (fnName === "transferir_atendimento" && agent.allow_handoff) {
+              isHandoff = true;
+              handoffNote =
+                args.motivo || "Cliente solicitou atendimento humano ou IA realizou transbordo.";
+              handoffDeptInput = args.departamento_nome_ou_id || null;
+              if (args.aviso) handoffCustomerAviso = sanitizeCustomerFacingText(args.aviso);
+            } else if (fnName === "delegar_para_outro_agente_ia") {
+              transferAgentInput = args.agente_nome_ou_id || null;
+              if (args.aviso) transferAgentAviso = sanitizeCustomerFacingText(args.aviso);
+              if (args.motivo) handoffNote = args.motivo;
+            } else if (fnName === "encerrar_atendimento" && agent.allow_resolution) {
+              isResolve = true;
+              resolveNote = args.resumo || "Atendimento concluído com sucesso pela IA.";
+              if (args.despedida) resolveFarewell = sanitizeCustomerFacingText(args.despedida);
+            } else if (fnName === "atualizar_nome_cliente" && args.nome && conv.contact_id) {
+              const cleanName = String(args.nome).trim();
+              if (
+                cleanName.length >= 2 &&
+                !isPlaceholderOrUsername(cleanName, instagramUsername, contactPhone)
+              ) {
+                await supabaseAdmin
+                  .from("contacts")
+                  .update({ name: cleanName })
+                  .eq("id", conv.contact_id);
+              }
+            }
+          }
+
           cleanResponse = sanitizeCustomerFacingText(followUpRaw);
           if (!transferAgentInput) {
             const detectedColleague = detectColleagueTransferFromText(followUpRaw, colleagues);
@@ -3461,7 +3571,9 @@ export async function generateAndSendAiResponse(conversationId: string, companyI
               transferAgentInput = detectedColleague;
             }
           }
-          console.log(`[ai-generator] Turn 2 successfully generated customer response.`);
+          console.log(
+            `[ai-generator] Turn 2 completed (toolCalls=${turn2ToolCalls.length}, isHandoff=${isHandoff}, transferAgent=${transferAgentInput || "none"}).`,
+          );
         } else {
           const errBody = await followUpRes.text();
           console.error(`[ai-generator] Turn 2 API Error (${followUpRes.status}):`, errBody);

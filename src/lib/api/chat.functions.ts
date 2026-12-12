@@ -57,12 +57,17 @@ import { dispatchBackgroundTask } from "@/lib/server/ai-queue";
 import { triggerAudioTranscription } from "@/lib/server/evogo-webhook";
 import {
   DEFAULT_SALES_FUNNEL_STEPS,
+  buildDiscoveryChecklist,
   buildDynamicStagePrompt,
-  detectFastTrackBuyingIntent,
+  buildIntentAndChecklistPrompt,
+  detectConversationIntent,
   formatSalesStrategyCompact,
+  INTENT_LABELS,
   normalizeSalesFunnelSteps,
   resolveCurrentSalesState,
+  type ClientIntentId,
   type ConversationSalesState,
+  type DiscoveryChecklistItem,
   type RequiredQuickMessageStatus,
   type SalesFunnelStepConfig,
 } from "@/lib/sales-methodology";
@@ -3503,6 +3508,13 @@ export interface LiveSalesCoachData {
     detected: boolean;
     label?: string | null;
   };
+  detected_intent?: {
+    id: ClientIntentId;
+    label: string;
+    summary?: string | null;
+    hours_since_last_message?: number;
+  };
+  discovery_checklist?: DiscoveryChecklistItem[];
   token_usage?: {
     prompt_tokens?: number;
     completion_tokens?: number;
@@ -4316,8 +4328,8 @@ export const liveSalesCoachAction = createServerFn({ method: "POST" })
     const totalMsgs = fullConversationChronological.length;
     const formattedHistory = fullConversationChronological
       .map((m, idx) => {
-        const isRecent = idx >= totalMsgs - 8;
-        const maxLen = isRecent ? 320 : 160;
+        const isRecent = idx >= totalMsgs - 10;
+        const maxLen = m.media_type === "audio" ? (isRecent ? 420 : 320) : isRecent ? 320 : 180;
         const role = m.sender_type === "contact" ? contactName : sellerAddressName || "Atendente";
         const rawText =
           m.media_type === "text"
@@ -4326,40 +4338,82 @@ export const liveSalesCoachAction = createServerFn({ method: "POST" })
               ? `[Áudio]: ${m.transcription.replace(/\s+/g, " ").trim()}`
               : `[Mídia: ${m.media_type}]`;
         const text = rawText.length > maxLen ? `${rawText.slice(0, maxLen)}...` : rawText;
+        const timeTag = m.created_at
+          ? new Date(m.created_at).toLocaleString("pt-BR", {
+              timeZone: "America/Sao_Paulo",
+              day: "2-digit",
+              month: "2-digit",
+              hour: "2-digit",
+              minute: "2-digit",
+            })
+          : "";
+        const prefix = timeTag ? `[${timeTag}] ` : "";
         const isLast = idx === totalMsgs - 1;
-        return isLast ? `>>> [ÚLTIMA] ${role}: ${text}` : `${role}: ${text}`;
+        return isLast ? `>>> [ÚLTIMA] ${prefix}${role}: ${text}` : `${prefix}${role}: ${text}`;
       })
       .join("\n");
 
     const prevStructured = latestAnalysis?.structured_data as LiveSalesCoachData | undefined;
     const prevMemory = prevStructured?.facts_memory;
 
-    const clientMessagesText = fullConversationChronological
+    const clientMessagesList = fullConversationChronological
       .filter((m) => m.sender_type === "contact")
       .map((m) => (m.media_type === "text" ? m.content || "" : m.transcription || ""))
+      .filter((t) => t.trim().length > 0);
+    const clientMessagesText = clientMessagesList.join(" ");
+    const agentMessagesText = fullConversationChronological
+      .filter((m) => m.sender_type === "agent")
+      .map((m) => (m.media_type === "text" ? m.content || "" : m.transcription || ""))
       .join(" ");
+    const allMessagesText = `${clientMessagesText} ${agentMessagesText}`;
 
-    const lastClientMsgText =
-      [...fullConversationChronological].reverse().find((m) => m.sender_type === "contact")
-        ?.content || "";
+    const recentClientMessages = clientMessagesList.slice(-3);
+    const lastClientMsgText = clientMessagesList[clientMessagesList.length - 1] || "";
+    const lastAnyMsg = fullConversationChronological[fullConversationChronological.length - 1];
+
+    const detectedIntent = detectConversationIntent({
+      recentClientMessages,
+      lastMessageAt: lastAnyMsg?.created_at || conv.last_message_at,
+      lastMessageSender: lastAnyMsg?.sender_type,
+      hasRealClientName: contactHasRealName,
+      agentMsgCount,
+    });
+
+    const resolvedUnitName =
+      contact?.units?.name ||
+      (conv.unit_id ? companyUnits.find((u: any) => u.id === conv.unit_id)?.name : null) ||
+      null;
+
+    const discoveryChecklist = buildDiscoveryChecklist({
+      hasRealClientName: contactHasRealName,
+      clientName: contactHasRealName ? safeContactGreetingName : null,
+      source: contact?.source || null,
+      unitName: resolvedUnitName,
+      hasMultipleUnits: companyUnits.length > 1,
+      allMessagesText,
+      agentMessagesText,
+      prevMemory,
+    });
 
     const clientWantsPriceOrBuy =
+      detectedIntent.id === "price_or_proposal" ||
+      detectedIntent.id === "closing_signal" ||
       /valor|pre[çc]o|quanto|pacote|combo|pix|parcel|fechar|comprar|pagar|cart[ãa]o|boleto|promo[çc][ãa]o|desconto|or[çc]amento|hor[áa]rio|agenda/i.test(
         clientMessagesText,
       );
     const clientHasObjection =
+      detectedIntent.isObjection ||
       /caro|pensar|marido|esposo|s[óo]cio|depois|sem dinheiro|apertad|outro lugar|concorrente|vou ver/i.test(
         clientMessagesText,
       );
-    const fastTrackDetected =
-      detectFastTrackBuyingIntent(clientMessagesText) ||
-      /tem\s+hor[áa]rio|quero\s+agendar|pode\s+agendar|qual\s+hor[áa]rio/i.test(lastClientMsgText);
+    const fastTrackDetected = detectedIntent.isFastTrack;
 
     const closingAcceptanceDetected =
-      fastTrackDetected ||
-      /(quero\s+sim|pode\s+(fechar|fazer|mandar|seguir)|vamos\s+fechar|vou\s+querer|fechado|pode\s+ser\s+(no\s+)?(pix|cart[ãa]o|cr[ée]dito|recorrente)|como\s+fa[çc]o\s+para\s+(fechar|pagar|come[çc]ar)|quero\s+come[çc]ar)/i.test(
-        lastClientMsgText,
-      );
+      !detectedIntent.isObjection &&
+      (fastTrackDetected ||
+        /(quero\s+sim|pode\s+(fechar|fazer|mandar|seguir)|vamos\s+fechar|vou\s+querer|fechado|pode\s+ser\s+(no\s+)?(pix|cart[ãa]o|cr[ée]dito|recorrente)|como\s+fa[çc]o\s+para\s+(fechar|pagar|come[çc]ar)|quero\s+come[çc]ar)/i.test(
+          lastClientMsgText,
+        ));
 
     // Resolver estado atual do funil (compartilhado com IA de Vendas em conversations.sales_state!)
     const inferredStateFromPrevAnalysis: Partial<ConversationSalesState> | null =
@@ -4450,23 +4504,36 @@ export const liveSalesCoachAction = createServerFn({ method: "POST" })
       ? allRequiredQmStatuses
       : [];
 
+    const intentGuide = buildIntentAndChecklistPrompt({
+      mode: "live_coach",
+      checklist: discoveryChecklist,
+      detectedIntent,
+      companyModules: configuredFunnelSteps,
+      requiredQuickMessages: activeRequiredQmStatuses,
+      sellerName: sellerAddressName || "a consultora",
+    });
+
     const dynamicStage = buildDynamicStagePrompt({
       mode: "live_coach",
       steps: configuredFunnelSteps,
-      state: currentSalesState,
+      state: {
+        ...currentSalesState,
+        current_step_id: intentGuide.suggestedStepId,
+        fast_track: detectedIntent.isFastTrack,
+      },
       fastTrackDetected,
       sellerName: sellerAddressName || "a consultora",
       requiredQuickMessages: activeRequiredQmStatuses,
     });
 
-    // Contexto cirúrgico baseado na condução real da conversa (enxuto para ~2k tokens totais!)
+    // Contexto cirúrgico baseado na intenção real do momento (enxuto para ~2k tokens totais!)
     const queryTokens = extractSearchTokens(clientMessagesText);
     const allowFullPricing =
-      dynamicStage.shouldInjectCatalog || clientWantsPriceOrBuy || clientHasObjection;
+      intentGuide.shouldInjectCatalog || clientWantsPriceOrBuy || clientHasObjection;
     const allowStrategy =
-      dynamicStage.shouldInjectStrategy || clientWantsPriceOrBuy || clientHasObjection;
+      intentGuide.shouldInjectStrategy || clientWantsPriceOrBuy || clientHasObjection;
     const allowPlaybook =
-      dynamicStage.shouldInjectPlaybook || clientWantsPriceOrBuy || clientHasObjection;
+      intentGuide.shouldInjectPlaybook || clientWantsPriceOrBuy || clientHasObjection;
 
     const playbookSummary = allowPlaybook
       ? buildFocusedPlaybookContext(activePlaybookProcs, queryTokens, allowFullPricing)
@@ -4535,7 +4602,7 @@ ${stageAndScoringGuardrail}
 ETAPAS OFICIAIS DO FUNIL DA EMPRESA:
 ${funnelStepsCompactList}
 
-${dynamicStage.promptSection}
+${intentGuide.promptSection}
 
 REGRAS DE FALA (WhatsApp/Instagram):
 - "tactical_suggestion.objective": 1 frase direta e prática do que fazer AGORA${sellerAddressName ? ` chamando ${sellerAddressName} pelo nome` : " em 2ª pessoa (nunca escreva 'Admin')"}.
@@ -4586,6 +4653,7 @@ RESPONDA APENAS COM JSON VÁLIDO (sem markdown; preencha valores reais; "score" 
   "score": 0.0,
   "score_breakdown": { "empatia": 0, "investigacao": 0, "playbook": 0, "conducao": 0 },
   "buying_signal": { "detected": false, "label": null },
+  "detected_intent": { "id": "${detectedIntent.id}", "label": "${detectedIntent.label}", "summary": "1 frase curta do momento atual do cliente" },
   "funnel_steps": ${compactFunnelJsonStub},
   "current_stage_checklist": [{ "id": "...", "label": "...", "done": false, "required": true }],
   "tactical_suggestion": { "objective": "...", "strategy": "...", "suggested_speech": "..." },
@@ -4824,9 +4892,31 @@ Ações válidas em "system_actions" (só inclua se realmente faltar no CRM): se
       structuredData.current_stage_technique =
         resolvedActiveConfig.sales_technique || structuredData.tactical_suggestion?.strategy || "";
       structuredData.current_stage_forbidden = resolvedActiveConfig.forbidden_actions || [];
-      structuredData.fast_track_active = Boolean(
-        fastTrackDetected || currentSalesState.fast_track || structuredData.buying_signal?.detected,
-      );
+      structuredData.fast_track_active = detectedIntent.isObjection
+        ? false
+        : Boolean(detectedIntent.isFastTrack || structuredData.buying_signal?.detected);
+
+      const aiIntent = (structuredData as any).detected_intent;
+      const validIntentIds = new Set<string>(Object.keys(INTENT_LABELS));
+      const finalIntentId: ClientIntentId = detectedIntent.isObjection
+        ? "objection"
+        : aiIntent?.id && validIntentIds.has(aiIntent.id)
+          ? (aiIntent.id as ClientIntentId)
+          : detectedIntent.id;
+      structuredData.detected_intent = {
+        id: finalIntentId,
+        label:
+          typeof aiIntent?.label === "string" && aiIntent.label.trim() && !detectedIntent.isObjection
+            ? aiIntent.label.trim()
+            : INTENT_LABELS[finalIntentId],
+        summary:
+          typeof aiIntent?.summary === "string" && aiIntent.summary.trim()
+            ? aiIntent.summary.trim()
+            : detectedIntent.reason,
+        hours_since_last_message: Math.round(detectedIntent.hoursSinceLastMessage * 10) / 10,
+      };
+      structuredData.discovery_checklist = discoveryChecklist;
+
       structuredData.token_usage = {
         prompt_tokens: promptTokens,
         completion_tokens: completionTokens,
