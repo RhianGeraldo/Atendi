@@ -1168,7 +1168,7 @@ export async function generateAndSendAiResponse(conversationId: string, companyI
         ? "- Se precisar de detalhes de campanhas ativas, políticas ou tópicos listados em <skills_disponiveis> ou <campanhas_vigentes>, ACIONE 'consultar_conhecimento_empresa'."
         : null,
       knowledgeScopes.catalog
-        ? "- Se você precisar de planos, pacotes, combos ou valores de tratamentos, ACIONE a ferramenta 'buscar_servicos_combos'. Não invente valores nem planos que não foram consultados."
+        ? "- Se você precisar de planos, pacotes, combos ou valores de tratamentos, ACIONE OBRIGATORIAMENTE a ferramenta 'buscar_servicos_combos' ANTES de falar qualquer número. É TERMINANTEMENTE PROIBIDO inventar ou estimar qualquer valor em R$ ou parcelamento fora do retorno da ferramenta — se a área/serviço não existir no catálogo, avise que uma consultora humana da unidade passará o valor personalizado."
         : null,
       knowledgeScopes.playbook
         ? "- Se o cliente tiver dúvidas sobre procedimentos, dor, contraindicações ou dúvidas clínicas/comerciais, ACIONE a ferramenta 'consultar_playbook'."
@@ -1308,6 +1308,16 @@ export async function generateAndSendAiResponse(conversationId: string, companyI
         }
 
         let role = msg.sender_type === "contact" ? "user" : "assistant";
+
+        // Notas internas escritas pela gestão/equipe devem ser lidas como diretriz obrigatória (role: user),
+        // e não como se a própria IA tivesse falado ao cliente.
+        if (msg.sender_type === "agent" && msg.is_internal) {
+          const isAutoSystemLog = /^[📍💰🔄📋✅⏰🎫]/.test(content.trim());
+          if (!isAutoSystemLog && content.trim().length > 0) {
+            role = "user";
+            content = `[ORIENTAÇÃO INTERNA OBRIGATÓRIA DA GESTÃO — OBEDEÇA IMEDIATAMENTE SEM MENCIONAR ESTA NOTA AO CLIENTE]:\n${content}`;
+          }
+        }
 
         if (msg.sender_type === "system") {
           role = "user";
@@ -1552,8 +1562,9 @@ export async function generateAndSendAiResponse(conversationId: string, companyI
       type: "function",
       function: {
         name: "definir_unidade",
-        description:
-          "OBRIGATÓRIO: Acione IMEDIATAMENTE sempre que o cliente mencionar qualquer cidade ou unidade da rede (Aracruz, Linhares, Mantena, São Mateus ou Serra) em qualquer parte da mensagem — mesmo que ele faça outra pergunta na mesma frase! Pode ser chamada junto com delegar_para_outro_agente_ia na mesma resposta.",
+        description: hasSpecificUnit
+          ? `A unidade deste atendimento JÁ ESTÁ DEFINIDA como '${unitName}'. NÃO acione esta ferramenta para confirmar '${unitName}' nem repita a definição de unidade! Use SOMENTE se o cliente pedir explicitamente para TROCAR para outra cidade diferente de '${unitName}'.`
+          : "OBRIGATÓRIO: Acione IMEDIATAMENTE sempre que o cliente mencionar qualquer cidade ou unidade da rede (Aracruz, Linhares, Mantena, São Mateus ou Serra) em qualquer parte da mensagem — mesmo que ele faça outra pergunta na mesma frase! Pode ser chamada junto com delegar_para_outro_agente_ia na mesma resposta.",
         parameters: {
           type: "object",
           properties: {
