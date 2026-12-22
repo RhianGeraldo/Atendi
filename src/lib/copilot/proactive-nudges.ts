@@ -177,7 +177,7 @@ export async function getCopilotProactiveNudges({
           .select("id, title, due_date, contact_id")
           .eq("company_id", companyId)
           .eq("assigned_to", userId)
-          .neq("status", "completed")
+          .neq("status", "done")
           .lte("due_date", br.dayEndIso)
           .order("due_date", { ascending: true })
           .limit(10)
@@ -190,7 +190,7 @@ export async function getCopilotProactiveNudges({
           .select("id")
           .eq("company_id", companyId)
           .eq("assigned_to", userId)
-          .eq("status", "completed")
+          .eq("status", "done")
           .gte("due_date", br.dayStartIso)
           .lte("due_date", br.dayEndIso)
           .limit(20)
@@ -252,12 +252,12 @@ export async function getCopilotProactiveNudges({
           let q = supabaseAdmin
             .from("opportunities")
             .select(
-              "id, title, updated_at, contact_id, contacts(name, phone), pipeline_stages(name)",
+              "id, title, created_at, contact_id, contacts(name, phone), pipeline_stages(name)",
             )
             .eq("company_id", companyId)
             .eq("status", "open")
-            .lte("updated_at", threeDaysAgoIso)
-            .order("updated_at", { ascending: true })
+            .lte("created_at", threeDaysAgoIso)
+            .order("created_at", { ascending: true })
             .limit(5);
           if (!isAdmin && unitId) q = q.eq("unit_id", unitId);
           return q;
@@ -635,7 +635,7 @@ export async function getCopilotProactiveNudges({
       const opp = stalledOpps[0];
       const clientName = opp.contacts?.name || opp.title;
       const stageName = opp.pipeline_stages?.name || "no funil";
-      const daysStr = formatWaitDuration(opp.updated_at);
+      const daysStr = formatWaitDuration(opp.created_at);
       nudges.push({
         id: `stalled_opp_${opp.id}`,
         category: "opportunity",

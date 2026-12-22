@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { sendPlatformMessage } from "./message-sender";
+import { safeJsonStringify } from "@/lib/safe-json";
 
 /**
  * Cadência de Reengajamento & Follow-up de Oportunidades a Longo Prazo
@@ -240,9 +241,9 @@ export async function processCadenceQueue(): Promise<{ processed: number; skippe
       if (conv.contact_id) {
         const { data: contactOpps } = await supabaseAdmin
           .from("opportunities")
-          .select("id, title, value, status, updated_at, pipeline_stages(name)")
+          .select("id, title, value, status, created_at, pipeline_stages(name)")
           .eq("contact_id", conv.contact_id)
-          .order("updated_at", { ascending: false })
+          .order("created_at", { ascending: false })
           .limit(5);
 
         if (contactOpps && contactOpps.length > 0) {
@@ -360,7 +361,7 @@ ${historyFormatted || "Conversa anterior sobre serviços e dúvidas gerais."}
                 "X-Title": "Atendi CRM",
               }),
             },
-            body: JSON.stringify({
+            body: safeJsonStringify({
               model,
               messages: [{ role: "system", content: promptText }],
               temperature: 0.7,
@@ -432,7 +433,7 @@ ${historyFormatted || "Conversa anterior sobre serviços e dúvidas gerais."}
             description: `Mensagem de reengajamento (${stepInfo.label}) enviada automaticamente pela IA (${agent.name}): "${generatedMessage}"`,
             contact_id: conv.contact_id,
             unit_id: conv.unit_id || null,
-            status: "completed",
+            status: "done",
             priority: stepInfo.step >= 4 ? "medium" : "low",
             task_type: "follow_up",
             due_date: new Date().toISOString(),

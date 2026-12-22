@@ -59,7 +59,8 @@ export const tasksTools: McpToolDefinition[] = [
         .limit(limit);
 
       if (targetStatus !== "all") {
-        query = query.eq("status", targetStatus);
+        const dbStatus = targetStatus === "completed" ? "done" : targetStatus;
+        query = query.eq("status", dbStatus);
       }
 
       if (args?.contato_id) {
@@ -238,7 +239,7 @@ export const tasksTools: McpToolDefinition[] = [
 
       const { data: updated, error } = await supabaseAdmin
         .from("tasks")
-        .update({ status: "completed" })
+        .update({ status: "done" })
         .eq("id", taskId)
         .select("*, contacts(name), units(name)")
         .single();
