@@ -203,6 +203,8 @@ export function UsersTab() {
     onSuccess: () => {
       toast.success("Membro da equipe atualizado com sucesso!");
       qc.invalidateQueries({ queryKey: ["users"] });
+      qc.invalidateQueries({ queryKey: ["conversations"] });
+      qc.invalidateQueries({ queryKey: ["unread-counts"] });
       setEditingUser(null);
     },
     onError: (e: any) => {
@@ -248,7 +250,13 @@ export function UsersTab() {
     },
     onSuccess: (_, variables) => {
       qc.invalidateQueries({ queryKey: ["users"] });
-      toast.success(variables.active ? "Membro da equipe reativado com sucesso!" : "Membro da equipe desativado.");
+      qc.invalidateQueries({ queryKey: ["conversations"] });
+      qc.invalidateQueries({ queryKey: ["unread-counts"] });
+      toast.success(
+        variables.active
+          ? "Membro da equipe reativado com sucesso!"
+          : "Membro desativado e atendimentos em aberto devolvidos para a fila geral.",
+      );
     },
     onError: (e) => toast.error("Erro ao alterar status do usuário", { description: (e as Error).message })
   });
@@ -665,7 +673,7 @@ export function UsersTab() {
                                     className="h-8 w-8 text-muted-foreground hover:text-amber-600 hover:bg-amber-500/10"
                                     title="Desativar usuário (preserva histórico)"
                                     onClick={() => {
-                                      if (window.confirm(`Tem certeza que deseja desativar o acesso de ${u.name}?\n\nO usuário não conseguirá mais entrar no sistema, mas todo o seu histórico de atendimentos, conversas e negócios continuará intacto.`)) {
+                                      if (window.confirm(`Tem certeza que deseja desativar o acesso de ${u.name}?\n\nO usuário não conseguirá mais entrar no sistema, todas as conversas em aberto dele serão devolvidas automaticamente para a fila geral (Aguardando), e o histórico de atendimentos já encerrados continuará intacto.`)) {
                                         toggleUserActive.mutate({ userId: u.id, active: false });
                                       }
                                     }}
