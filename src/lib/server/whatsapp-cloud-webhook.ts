@@ -1,5 +1,6 @@
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { enqueueAiMessage, scheduleAiMessage } from "./ai-queue";
+import { handleAwayModeForIncomingMessage } from "./away-mode";
 import {
   isPlaceholderOrUsername,
   resolveAiAgentForConversation,
@@ -987,8 +988,16 @@ async function processIncomingMessage(params: any) {
       .catch((e) => console.error("[Whatsapp Cloud] Erro no radar de conversas:", e));
   }
 
+  // Modo ausência / recesso global da empresa
+  const awayResult = await handleAwayModeForIncomingMessage({
+    companyId,
+    conversationId,
+    messageId: msgData.id,
+    request,
+  });
+
   // Se o contato já for atendido por IA, enfileirar em background (com buffer de silêncio de 7s)
-  if (aiActive) {
+  if (!awayResult.pauseAi && aiActive) {
     scheduleAiMessage(conversationId, msgData.id, companyId, request);
   }
 }

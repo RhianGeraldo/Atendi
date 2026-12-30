@@ -18,6 +18,7 @@ import { conferirPorta } from "./webhook-auth";
 import { interpretarEventoZernio, type EventoZernioTraduzido } from "../canais/zernio/interpretar";
 import { downloadZernioMedia, ZernioClient } from "../canais/zernio/client";
 import { enqueueAiMessage, scheduleAiMessage } from "./ai-queue";
+import { handleAwayModeForIncomingMessage } from "./away-mode";
 import { resolveAiAgentForConversation } from "./ai-generator";
 import { getPhoneVariants } from "@/lib/utils";
 import { persistirAvatarContatoNoStorage } from "../avatar-storage";
@@ -732,8 +733,15 @@ async function processarMensagem(
       .catch((e) => console.error("[zernio:webhook] Erro no radar de conversas:", e));
   }
 
-  // 6. Enfileirar resposta da IA se conversa ativa e recebida do cliente (em background com buffer)
-  if (!isFromMe && aiActive) {
+  // 6. Modo ausência e enfileiramento da IA se conversa ativa e recebida do cliente
+  const awayResult = await handleAwayModeForIncomingMessage({
+    companyId,
+    conversationId,
+    messageId: insertedMsg.id,
+    isFromMe,
+    request,
+  });
+  if (!awayResult.pauseAi && !isFromMe && aiActive) {
     scheduleAiMessage(conversationId, insertedMsg.id, companyId, request);
   }
 }

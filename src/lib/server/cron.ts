@@ -2,6 +2,7 @@
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { timingSafeEqual } from "node:crypto";
 import { enqueueAiMessage } from "./ai-queue";
+import { isCompanyAwayAndPausingAi } from "./away-mode";
 import { generateAndSendAiResponse } from "./ai-generator";
 
 function cronJson(body: unknown, status: number): Response {
@@ -150,6 +151,11 @@ export async function runCronFollowUps(): Promise<Response> {
 
     for (const conv of conversations) {
       if (!conv.ai_agent_id) continue;
+
+      const convCompanyId = (conv.contacts as any)?.company_id;
+      if (convCompanyId && (await isCompanyAwayAndPausingAi(convCompanyId))) {
+        continue;
+      }
 
       // Fetch dynamic settings for this agent
       const { data: agent } = await supabaseAdmin

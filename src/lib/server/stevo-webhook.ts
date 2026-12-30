@@ -3,6 +3,7 @@ import { conferirPorta } from "./webhook-auth";
 import { atualizarStatusPeloWebhook } from "./whatsapp-conexao";
 import { getPhoneVariants } from "@/lib/utils";
 import { enqueueAiMessage, scheduleAiMessage } from "./ai-queue";
+import { handleAwayModeForIncomingMessage } from "./away-mode";
 import {
   isPlaceholderOrUsername,
   resolveAiAgentForConversation,
@@ -1897,8 +1898,17 @@ export async function processStevoWebhookBody(
         }
       }
 
-      // 7. Check if we need to queue AI response
-      if (aiActive && newMessage && !isFromMe && !isGroup) {
+      // 7. Check away mode & whether we need to queue AI response
+      const awayResult = newMessage
+        ? await handleAwayModeForIncomingMessage({
+            companyId: instance.company_id,
+            conversationId,
+            messageId: newMessage.id,
+            isGroup,
+            isFromMe,
+          })
+        : { active: false, pauseAi: false };
+      if (!awayResult.pauseAi && aiActive && newMessage && !isFromMe && !isGroup) {
         // Enqueue the AI message generator to allow for 7s buffer
         console.log(
           `[stevo-webhook] Queueing AI response for conversation ${conversationId}, message ${newMessage.id}`,

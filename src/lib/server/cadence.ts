@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { sendPlatformMessage } from "./message-sender";
+import { isCompanyAwayAndPausingAi } from "./away-mode";
 import { safeJsonStringify } from "@/lib/safe-json";
 
 /**
@@ -203,6 +204,12 @@ export async function processCadenceQueue(): Promise<{ processed: number; skippe
     for (const conv of convs) {
       const agent = conv.ai_agents;
       const contact = conv.contacts;
+      const convCompanyId = conv.company_id || contact?.company_id;
+
+      if (convCompanyId && (await isCompanyAwayAndPausingAi(convCompanyId))) {
+        skippedCount++;
+        continue;
+      }
 
       if (!agent || agent.allow_cadence === false) {
         // Agente desabilitou cadência: encerra

@@ -3,6 +3,7 @@ import { conferirPorta } from "./webhook-auth";
 import { atualizarStatusPeloWebhook } from "./whatsapp-conexao";
 import { getPhoneVariants } from "@/lib/utils";
 import { enqueueAiMessage, scheduleAiMessage } from "./ai-queue";
+import { handleAwayModeForIncomingMessage } from "./away-mode";
 import {
   isPlaceholderOrUsername,
   resolveAiAgentForConversation,
@@ -1966,12 +1967,22 @@ export async function processEvogoWebhookBody(
         }
       }
 
-      // 7. Check if we need to queue AI response
+      // 7. Check away mode & whether we need to queue AI response
       const tooOldForAi =
         opts.isRetry &&
         !!originalTimestamp &&
         Date.now() - Date.parse(originalTimestamp) > RETRY_AI_MAX_AGE_MS;
-      if (aiActive && newMessage && !isFromMe && !tooOldForAi && !isGroup) {
+      const awayResult = newMessage
+        ? await handleAwayModeForIncomingMessage({
+            companyId: instance.company_id,
+            conversationId,
+            messageId: newMessage.id,
+            isGroup,
+            isFromMe,
+            isRetryTooOld: tooOldForAi,
+          })
+        : { active: false, pauseAi: false };
+      if (!awayResult.pauseAi && aiActive && newMessage && !isFromMe && !tooOldForAi && !isGroup) {
         // Enqueue the AI message generator to allow for 7s buffer
         console.log(
           `[evogo-webhook] Queueing AI response for conversation ${conversationId}, message ${newMessage.id}`,

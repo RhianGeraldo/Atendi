@@ -3,6 +3,7 @@ import { conferirPorta } from "./webhook-auth";
 import { responderVerificacaoMeta } from "./meta-webhook-verify";
 
 import { enqueueAiMessage, scheduleAiMessage } from "./ai-queue";
+import { handleAwayModeForIncomingMessage } from "./away-mode";
 import { resolveAiAgentForConversation } from "./ai-generator";
 
 export async function handleInstagramWebhook(request: Request): Promise<Response> {
@@ -528,8 +529,14 @@ async function processIncomingMessage(params: any) {
     return;
   }
 
-  // Se não for do dono da página, enqueue para IA se necessário (em background com buffer de 7s)
-  if (!isFromMe && aiActive) {
+  // Modo ausência e enfileiramento para IA se não for do dono da página
+  const awayResult = await handleAwayModeForIncomingMessage({
+    companyId,
+    conversationId,
+    messageId: msgData.id,
+    isFromMe,
+  });
+  if (!awayResult.pauseAi && !isFromMe && aiActive) {
     scheduleAiMessage(conversationId, msgData.id, companyId);
   }
 }

@@ -37,6 +37,7 @@ import {
   Instagram,
   MessageSquare,
   Clock,
+  CalendarOff,
   MapPin,
   Mail,
   CircleDot,
@@ -114,6 +115,7 @@ import { LeadRoutingSettings } from "@/components/settings/lead-routing-settings
 import { AutomationsTab } from "@/components/settings/automations-tab";
 import { MetaCapiSettingsTab } from "@/components/settings/meta-capi-settings";
 import { SlaSettingsTab } from "@/components/settings/sla-settings";
+import { AwayModeSettingsTab } from "@/components/settings/away-mode-settings";
 import { ContactSourcesTab } from "@/components/settings/contact-sources-tab";
 import { ProtectedMenuRoute } from "@/components/auth/protected-menu-route";
 import { origemPublica } from "@/lib/endereco-publico";
@@ -880,6 +882,13 @@ function SettingsPage() {
               >
                 <Clock className="mr-2 h-4 w-4 text-emerald-500" />
                 SLA de Atendimento
+              </TabsTrigger>
+              <TabsTrigger
+                value="away-mode"
+                className="w-full justify-start data-[state=active]:bg-muted/80 rounded-lg py-2"
+              >
+                <CalendarOff className="mr-2 h-4 w-4 text-amber-500" />
+                Ausência / Recesso
               </TabsTrigger>
             </TabsList>
 
@@ -1710,6 +1719,10 @@ function SettingsPage() {
 
               <TabsContent value="sla" className="mt-0 border-none p-0">
                 <SlaSettingsTab />
+              </TabsContent>
+
+              <TabsContent value="away-mode" className="mt-0 border-none p-0">
+                <AwayModeSettingsTab />
               </TabsContent>
             </div>
           </Tabs>
